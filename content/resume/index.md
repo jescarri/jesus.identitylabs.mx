@@ -3,6 +3,7 @@ date = '2026-07-06T22:37:54-07:00'
 draft = false
 title = 'Resume'
 showTableOfContents = true
+description = "Resume of Jesus Carrillo, Senior Staff Cloud & Security Engineer with 9+ years running Kubernetes in production, plus AWS and security automation."
 +++
 
 {{< lead >}}

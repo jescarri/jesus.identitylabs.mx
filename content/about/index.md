@@ -2,6 +2,7 @@
 date = '2026-07-06T22:37:54-07:00'
 draft = false
 title = 'About Me'
+description = "I'm Jesus Carrillo, a cloud-native engineer, Unix/Linux geek, and electronics tinkerer in the Vancouver area. Read about my background and hobbies."
 +++
 
 {{< lead >}}

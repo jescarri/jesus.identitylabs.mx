@@ -4,7 +4,7 @@ date: 2026-03-23T22:00:00-07:00
 draft: false
 tags: ["ai", "mcp", "joplin", "golang", "rag"]
 categories: ["Projects"]
-summary: "A month after the initial release: go-joplin now ships a full MCP server, semantic RAG search via sqlite-vec, a mutation allow-list for safe agent writes, and smaller list responses."
+summary: "A month after the initial release, go-joplin ships a full MCP server, semantic RAG search via sqlite-vec, and a mutation allow-list for safe agent writes."
 ---
 
 A month ago I wrote about [go-joplin](https://github.com/jescarri/go-joplin): a Go-based Joplin Web Clipper server built to let AI agents talk to Joplin over HTTP. The original post ended with "a follow-up write-up on the MCP and agent integrations is in the works."

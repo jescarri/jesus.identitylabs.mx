@@ -2,9 +2,10 @@
 date = '2025-02-01T23:19:25-08:00'
 draft = false
 title = 'Lora ESP32 Board'
+summary = "A low-power ESP32 LoRa board I designed to monitor soil moisture in my plants, with The Things Network, Home Assistant, and a 3D printed enclosure."
 +++
 
-# Introduction
+## Introduction
 
 I've wanted to play with Lora for some time and found the perfect project!
 
@@ -16,15 +17,15 @@ I needed something to remind me when it was time to water them. What better excu
 
 You can find the PCB design and code [Here](https://github.com/jescarri/lora-node)
 
-# Why not use any of the readily available ESP32 and Lora boards?
+## Why not use any of the readily available ESP32 and Lora boards?
 
 None of them had good battery life, and most importantly, buying them is not as fun as building a Low-Power Board from Scratch.
 
-# Lora Soil Moisture Sensor
+## Lora Soil Moisture Sensor
 
 This is a low-power, ESP32-powered LoRa board designed for general purposes. For this project, I used the board with a capacitive soil moisture sensor to monitor my houseplants.
 
-# The build
+## The build
 
 This is a 4-layer PCB board that features a NICERF RFM95W for the LoRa radio and an ESP-WROOM-32D as the microcontroller. Two XC6220B301MR-G LDOs create two separate power rails at 3.0V.
 
@@ -44,7 +45,7 @@ There's a WS2812B LED that provides feedback to the user.
 
 - Unless the above events happen, the LED remains powered off at all times.
 
-# The Firmware
+## The Firmware
 
 The Lora deep sleep routines are based on [Andreas Spiess Lora Mailbox with DeepSleep](https://github.com/SensorsIot/MailboxNotifier/tree/main), but instead of using the EEPROM routines to save the LMIC status, I used the [Preferences library](https://docs.espressif.com/projects/arduino-esp32/en/latest/tutorials/preferences.html)
 
@@ -52,8 +53,7 @@ This project uses the ArduinoLMICC library.
 
 This Firmware has a lot of debug code and requires some re-organization it is a PoC and it has been running for about 3 moths without any issue.
 
-ToDo:
-----
+### ToDo:
 
 1. Add downlink capabilities to trigger WiFi join and do OTA.
 
@@ -65,11 +65,11 @@ ToDo:
 
 5. Standardize LED feedback colors.
 
-# Telemetry format
+## Telemetry format
 
 Data is sent to the Things Network using CayenneLPP, This project uses the [electroniccats/CayenneLPP](https://github.com/ElectronicCats/CayenneLPP) implementation, I found this to be the implementation that had extended support for extra data fields.
 
-# Things Network configuration
+## Things Network configuration
 
 1. Create an application.
 
@@ -77,7 +77,7 @@ Data is sent to the Things Network using CayenneLPP, This project uses the [elec
 
 3. Create an device use: LoRaWAN Specification 1.0.3, RP001 Regional Parameters 1.0.3 revision A
 
-# Node Provisioning
+## Node Provisioning
 
 1. Build the firmware and upload it to the board.
 
@@ -92,7 +92,7 @@ Data is sent to the Things Network using CayenneLPP, This project uses the [elec
 ![TTN and Calibration Settings](https://github.com/jescarri/lora-node/blob/main/images/setup/TTN_settings.png?raw=true "TTN and Calibration Settings")
 
 
-# Soil moisture sensor calibration
+## Soil moisture sensor calibration
 
 Once the node is provisioned, and joined your applicaton in The things network.
 
@@ -106,7 +106,7 @@ Once the node is provisioned, and joined your applicaton in The things network.
 
 Calibration is done.
 
-# Home Assistant Integration
+## Home Assistant Integration
 
 You need to configure an MQTT bridge between TTN and your Local MQTT server, there's plenty of information on how to do this online.
 
@@ -116,17 +116,15 @@ There's also a Telegram bot that will notify you when the Node has not been seen
 
 ![MQTT Autodiscovery](https://github.com/jescarri/lora-node/blob/main/images/home-assistant/mqtt-auto-discovery.png?raw=true "Home Assistant MQTT Autodiscovery")
 
-MQTT Device
------------
+### MQTT Device
 
 ![MQTT Device](https://github.com/jescarri/lora-node/blob/main/images/home-assistant/mqtt-device.png?raw=true "MQTT Device")
 
-Home assistant Panel
-------------------
+### Home assistant Panel
 
 ![HA Panel](https://github.com/jescarri/lora-node/blob/main/images/home-assistant/dashboard.png?raw=true "HA Panel")
 
-# Enclosure
+## Enclosure
 
 Under the enclosure directory you will find STL files to print the sensor enclosure, you can 3D print the board holder and it will fit a 2.5 Inches PVC Pipe ( Internal Diameter ).
 
@@ -134,7 +132,7 @@ There's also a 3D model of a pipe you can print for indoors applications.
 
 ![Board Holder](https://github.com/jescarri/lora-node/blob/main/images/3dmodel/board-mount-front.png?raw=true "Board Holder")
 
-# Final Product
+## Final Product
 
 ![Board Front](https://github.com/jescarri/lora-node/blob/main/images/final-assembley/board-holder-front.jpg?raw=true "Board Front")
 

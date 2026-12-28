@@ -2,10 +2,11 @@
 date = '2026-11-16T09:00:00-07:00'
 draft = false
 title = 'Keying the IC-910 from software: the PTT gate meets radio-ctl'
+seoTitle = "Keying the IC-910 from Software: PTT Gate Meets radio-ctl"
 tags = [ 'amateur-radio', 'golang', 'ptt', 'ic-910', 'aprs', 'ftdi', 'serial', 'direwolf' ]
 categories = ['Projects']
 series = ["The RadioCTL Project"]
-summary = 'Wiring the bench-proven RTS-AND-NOT-DTR gate into radio-ctl, proving the real transport code on the scope, and the first APRS packet on the air (plus the three bugs that came with it).'
+summary = "Wiring the bench-proven PTT gate into radio-ctl, proving the transport code on the scope, and the first APRS packet on the air (plus three bugs)."
 +++
 
 Last time I built a two-transistor gate and proved it on the bench: the circuit grounds DATA MAIN pin 3 (PTTP) only when the FTDI cable's RTS is asserted and DTR is released. I ended [that post](/blog/ptt-circuit-validation/) by promising to wire it into the software and take it on the air. This is that post.

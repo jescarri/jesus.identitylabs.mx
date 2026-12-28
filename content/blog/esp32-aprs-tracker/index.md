@@ -2,8 +2,10 @@
 date = '2025-11-01T00:44:38-07:00'
 draft = false
 title = 'Building a cheap and standalone ESP32 APRS Tracker: Five Years of Iteration'
+seoTitle = "Building a Cheap, Standalone ESP32 APRS Tracker"
 tags = ['APRS', 'ESP32', 'Amateur Radio', 'PCB Design', 'Embedded', 'VHF']
 categories = ['Projects', 'Ham Radio']
+summary = "Five years and three iterations of a standalone ESP32 and DRA818V APRS tracker, cheap enough to lose on a high-altitude balloon flight."
 +++
 
 Five years ago, I started what seemed like a simple project: build a standalone APRS tracker that was cheap enough to lose on a high-altitude balloon flight. What followed was a journey through RF design, SMD component soldering, building a reflow oven, firmware architecture, and learning why EMI matters the hard way.

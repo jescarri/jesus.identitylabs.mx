@@ -1,10 +1,11 @@
 ---
 title: "A Mini HAL for the Compute Board, and Two Hardware Bugs an AI Helped Me Find"
+seoTitle: "A Mini HAL for the Compute Board and Two Hardware Bugs"
 date: 2026-07-05T22:47:00-07:00
 draft: false
 tags: ["esp32", "hal", "firmware", "platformio", "low-power", "debugging", "ai", "hardware", "iot", "open-source"]
 categories: ["Projects"]
-summary: "I paired with an AI coding agent to write the firmware for my compute board. It also helped me chase a flaky boot down to a strapping pin and a debounce cap that would not let go."
+summary: "I paired with an AI coding agent to write my compute board firmware. It also helped me trace a flaky boot to a strapping pin and a stubborn debounce cap."
 ---
 
 {{< figure src="featured.png" alt="compute-board 3D render, top view" href="featured.png" target="_blank" nozoom=true >}}

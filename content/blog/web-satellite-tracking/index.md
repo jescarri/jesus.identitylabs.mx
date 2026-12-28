@@ -5,7 +5,7 @@ title = 'The Web Interface, Part 2: Satellite Tracking'
 tags = ['amateur-radio', 'satellites', 'sgp4', 'doppler', 'go', 'svelte', 'orbital-mechanics']
 categories = ['projects']
 series = ['The RadioCTL Project']
-summary = 'How RadioCTL turns a pair of TLE lines into a live sky plot and a Doppler-corrected IC-910: TLE ingestion, SGP4 propagation, pass prediction, and uplink/downlink correction that follows the dial.'
+summary = "How RadioCTL turns a pair of TLE lines into a live sky plot and a Doppler-corrected IC-910: SGP4 propagation, pass prediction, and dial-following correction."
 +++
 
 This is post three in the RadioCTL series. In [the core post]({{< relref "radioctl-core" >}}) I built the radio-control layer that talks CI-V to an Icom IC-910 and keeps a clean picture of the radio's state. In [part one of the web interface]({{< relref "web-audio-direwolf" >}}) I wired audio and Direwolf into the browser. Now comes the part that got me into all of this in the first place: working the amateur satellites, with the radio steering itself through the pass.

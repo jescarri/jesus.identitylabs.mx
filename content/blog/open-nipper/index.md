@@ -4,7 +4,7 @@ date: 2026-03-29
 draft: false
 tags: ["ai", "golang", "localai", "kubernetes", "mcp", "whatsapp", "agents", "rabbitmq"]
 categories: ["Projects"]
-summary: "Why I rewrote an AI agent gateway from scratch in Go - fighting context window limits, taming MCP tool bloat, and building something that actually fits in my homelab."
+summary: "Why I rewrote an AI agent gateway from scratch in Go: fighting context window limits, taming MCP tool bloat, and building something that fits in my homelab."
 ---
 
 There's a particular kind of itch that only gets scratched by building the thing yourself. You hit a tool that _almost_ works. You fork it, patch it, fight its dependency tree, and realize that you've just adopted a second full-time job. At some point the sane decision is to open a new repository.

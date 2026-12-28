@@ -5,7 +5,7 @@ title = 'RadioCTL: A rigctld-Inspired Service That Controls the Radio'
 tags = ['Amateur Radio', 'Golang', 'Icom', 'CI-V', 'Hamlib', 'Reverse Engineering', 'CAT']
 categories = ['Projects', 'Ham Radio']
 series = ["The RadioCTL Project"]
-summary = 'How I built a modern control daemon for the Icom IC-910 by reverse-engineering Hamlib, reading the CI-V wire protocol byte by byte, and verifying every frame against the real radio read-only.'
+summary = "How I built a control daemon for the Icom IC-910 by reverse-engineering Hamlib, reading CI-V byte by byte, and verifying every frame on the real radio."
 +++
 
 ## Why I did this
