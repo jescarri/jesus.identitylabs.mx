@@ -2,9 +2,10 @@
 date = '2025-02-03T22:42:08-08:00'
 draft = false
 title = 'Fixing deep sleep power usage'
+summary = "My low-power LoRa board drew 70 mA in deep sleep. The LDO enable pin was staying high, and a small GPIO fix brought it down to about 700 µA."
 +++
 
-# The low-power board was burning the battery real fast
+## The low-power board was burning the battery real fast
 
 When I built the first prototype of the low-power LoRa board, I didn't expect much in terms of battery life because I used breakout boards and inexpensive components from AliExpress. After confirming that the circuit worked, I sent the PCB for manufacturing, using genuine parts sourced from LCSC and Mouser. However, the battery life I anticipated was far from my initial calculations.
 

@@ -11,7 +11,7 @@ title = "Jesus Carrillo's Blog"
   dateFormat = "2 January 2006"
   # logo = "img/logo.png"
   # secondaryLogo = "img/secondary-logo.png"
-  description = "My Blog"
+  description = "Jesus Carrillo's blog about ESP32 and LoRa boards, amateur radio, Go projects, local AI, and cloud-native infrastructure."
   copyright = "Jesus Carrillo"
 
 [params.author]

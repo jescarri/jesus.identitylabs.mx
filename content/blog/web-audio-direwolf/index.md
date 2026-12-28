@@ -5,7 +5,7 @@ title = 'The Web Interface, Part 1: Audio, Buffers, and Direwolf'
 tags = ['amateur-radio', 'golang', 'webrtc', 'direwolf', 'aprs', 'audio', 'tnc', 'icom', 'pion', 'svelte']
 categories = ['Projects']
 series = ['The RadioCTL Project']
-summary = 'How RadioCTL captures audio off the radio, feeds it to Direwolf as lossless PCM, streams both bands to the browser over WebRTC, and routes transmit audio back without ever double-keying the transmitter.'
+summary = "How RadioCTL feeds radio audio to Direwolf as lossless PCM, streams both bands to the browser over WebRTC, and routes transmit audio without double-keying."
 +++
 
 In the [previous post](/blog/radioctl-core/) I covered the core of RadioCTL: the Go daemon that owns the IC-910H's CI-V port and speaks a rigctld-compatible dialect so nothing else has to touch the serial line. That solved control. It said nothing about sound.

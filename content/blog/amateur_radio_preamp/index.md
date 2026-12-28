@@ -1,10 +1,11 @@
 ---
 title: "70 cm LNA (Minikits) Build Notes, Weatherproofing, and First Results"
+seoTitle: "70 cm LNA (Minikits): Build Notes and Weatherproofing"
 date: 2025-08-14T23:00:00-07:00
 draft: false
 tags: ["UHF", "70cm", "LNA", "preamp", "Minikits", "antennas.us", "QFH", "turnstile", "station-build"]
 categories: ["Radio Projects"]
-summary: "Built the Minikits 70 cm preamp (≈20 dB gain). Bench results were great; rain exposed moisture and cabling issues. Here’s what worked, what didn’t, and what I’m changing."
+summary: "I built the Minikits 70 cm preamp (≈20 dB gain). Bench results were great, then rain exposed moisture and cabling issues. What worked, and what I’m changing."
 ---
 
 I built the [Minikits 70 cm preamp](https://www.minikits.com.au/eme237) and had a great time soldering it. Assembly was straightforward, the documentation was clear and simple, and on the bench and in the field the LNA performed exactly as I hoped: about 20 dB of gain on 433 MHz.

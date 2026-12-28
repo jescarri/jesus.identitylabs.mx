@@ -1,10 +1,11 @@
 ---
 title: "Chasing the Compute Board's Deep-Sleep Floor: Hi-Z, Pad Latching, and a Sneaky 10 µA"
+seoTitle: "ESP32 Deep Sleep: Chasing the Compute Board's Power Floor"
 date: 2026-07-07T23:45:00-07:00
 draft: false
 tags: ["esp32", "low-power", "deep-sleep", "firmware", "hardware", "gpio", "rtc", "power-profiler", "hal", "iot"]
 categories: ["Projects"]
-summary: "The compute board slept at 86 µA when it should have been near the module floor. Three firmware ideas closed the gap: Hi-Z, pad latching, and RTC isolation. The LDOs are great; I didn't touch them."
+summary: "The compute board slept at 86 µA when it should have been near the module floor. Three firmware ideas closed the gap: Hi-Z, pad latching, and RTC isolation."
 ---
 
 The compute board spends almost all of its life asleep. A wake is a couple of seconds of WiFi at a few hundred milliamps; then it should vanish. So battery life is set almost entirely by the flat line *between* wakes. That flat line is the number worth chasing.

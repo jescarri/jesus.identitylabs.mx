@@ -2,10 +2,11 @@
 date = '2026-11-19T09:00:00-07:00'
 draft = false
 title = 'Hardware for RadioCTL: the USB sound card, the audio interface, and the PTT circuit I had to build'
+seoTitle = "RadioCTL Hardware: USB Sound Card, Audio, and PTT Circuit"
 tags = ['Amateur Radio', 'IC-910H', 'FTDI', 'PTT', 'Electronics', 'APRS', 'RadioCTL']
 categories = ['Projects', 'Ham Radio']
 series = ["The RadioCTL Project"]
-summary = "Choosing the USB sound card, wiring audio into the Icom IC-910H, and discovering that CI-V keying transmits a dead carrier. Why I ended up building a two-transistor PTT gate instead of keying over CAT."
+summary = "Choosing the USB sound card, wiring audio into the Icom IC-910H, and why I built a two-transistor PTT gate after CI-V keying transmitted a dead carrier."
 +++
 
 So far in this series I have talked about [RadioCTL's core]({{< relref "radioctl-core" >}}), the [web audio path through Dire Wolf]({{< relref "web-audio-direwolf" >}}), and [satellite tracking]({{< relref "web-satellite-tracking" >}}). All of that is software. At some point the software has to touch a real radio, and that is where this post lives: the box of parts that sits between a USB port and the back of my Icom IC-910H.

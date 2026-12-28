@@ -5,7 +5,7 @@ title = 'radio-ctl in daily use: a tour of the web console'
 tags = [ 'amateur-radio', 'ic-910', 'web-ui', 'svelte', 'aprs', 'satellites', 'repeaters', 'doppler' ]
 categories = ['Projects']
 series = ["The RadioCTL Project"]
-summary = 'A guided tour of the finished radio-ctl web console: tuning the IC-910H, storing repeaters, chasing Doppler on satellites, and running APRS that other stations can hear.'
+summary = "A tour of the finished radio-ctl web console: tuning the IC-910H, storing repeaters, chasing Doppler on satellites, and running APRS others can hear."
 +++
 
 Seven posts got us here:

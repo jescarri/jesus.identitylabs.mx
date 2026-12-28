@@ -5,7 +5,7 @@ title = 'Validating the PTT Circuit on the Bench'
 tags = ["ptt", "oscilloscope", "siglent", "benchctl", "ic-910", "hardware", "ham-radio", "bench-validation"]
 categories = ["Radio Projects"]
 series = ["The RadioCTL Project"]
-summary = "The payoff: I put the IC-910 PTT keying gate on the bench, drove it with benchctl, and watched it fail the glitch test. One capacitor swap later it passed. Here are the scope traces."
+summary = "I put the IC-910 PTT keying gate on the bench, drove it with benchctl, and watched it fail the glitch test. One capacitor swap later it passed."
 +++
 
 {{< figure src="featured.png" alt="PTT gate bench validation, scope traces" href="featured.png" target="_blank" nozoom=true >}}
