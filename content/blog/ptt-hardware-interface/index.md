@@ -1,116 +1,141 @@
 +++
 date = '2026-11-19T09:00:00-07:00'
 draft = false
-title = 'Hardware for RadioCTL: the USB sound card, the audio interface, and the PTT circuit I had to build'
-seoTitle = "RadioCTL Hardware: USB Sound Card, Audio, and PTT Circuit"
+title = "Audio and PTT interface for the Icom IC-910H"
 tags = ['Amateur Radio', 'IC-910H', 'FTDI', 'PTT', 'Electronics', 'APRS', 'RadioCTL']
 categories = ['Projects', 'Ham Radio']
 series = ["The RadioCTL Project"]
-summary = "Choosing the USB sound card, wiring audio into the Icom IC-910H, and why I built a two-transistor PTT gate after CI-V keying transmitted a dead carrier."
+summary = "Keying an Icom IC-910H over CI-V sent a carrier with no audio. The fix is a two-transistor PTT gate that stays off through crashes, boots and unplugged cables."
+keyDesign = "A gate that needs one line on and the other off"
 +++
 
-So far in this series I have talked about [RadioCTL's core]({{< relref "radioctl-core" >}}), the [web audio path through Dire Wolf]({{< relref "web-audio-direwolf" >}}), and [satellite tracking]({{< relref "web-satellite-tracking" >}}). All of that is software. At some point the software has to touch a real radio, and that is where this post lives: the box of parts that sits between a USB port and the back of my Icom IC-910H.
+RadioCTL could switch my Icom IC-910H to transmit, and the log looked perfect every time. My handheld radio, listening on the same frequency, heard a carrier and nothing else. The radio was transmitting silence.
 
-This is the part of the project I expected to be boring. Pick a sound card, solder a few wires, done. It was not boring. The radio had opinions.
+The IC-910H chooses which audio to send by how you tell it to transmit. My software was using a way that ignores the sound card.
 
-## Picking the USB sound card
+The fix is a circuit with two transistors. Most of its design is about when it must not transmit: at boot, after a crash, or when another program opens the serial port.
 
-The IC-910H gives you audio on two rear-panel 6-pin mini-DIN sockets, one per band (MAIN is TX/RX, SUB is receive only). I wanted both bands captured independently so Dire Wolf could run one channel per band and tell me *which* band heard a packet. That rules out any mono-input dongle.
+{{< figure src="full-schematic.png" alt="Full audio and PTT interface schematic for the Icom IC-910H: DATA MAIN and SUB jacks, the transmit audio divider, the two squelch-reader transistors, and the PTT keying gate" caption="The whole interface: the radio's two data jacks at the top, squelch readers in the middle, the transmit gate at the bottom." href="full-schematic.png" target="_blank" nozoom=true >}}
 
-I went with the Behringer UCA202 (the UCA222 is the same hardware, different case colour). It is a USB Audio Class device, so Linux's `snd-usb-audio` just picks it up with nothing to install. The reasons it fit:
+This is the fourth post about RadioCTL, my browser-based controller for the IC-910H. Earlier posts cover [the core](/blog/radioctl-core/), [the web audio](/blog/web-audio-direwolf/) and [satellite tracking](/blog/web-satellite-tracking/). The first one also explains [how I built it with Claude Code](/blog/radioctl-core/#how-i-worked-with-claude-code). The KiCad files are [on GitHub](https://github.com/jescarri/radio-ctl/tree/master/schematics/audio-interface).
 
-- Stereo RCA line-in at about 27 kΩ, rated up to 1.26 V rms. The radio's AF OUT is 100-300 mV rms, so each band connects directly, no resistors, with a dozen-plus dB of headroom.
-- Stereo line-out that drives the TX pad cleanly.
-- −77 dB crosstalk at 1 kHz, so MAIN and SUB stay independent.
+## The radio transmitted silence
 
-The wiring is deliberately dull. MAIN pin 5 (AF OUT) goes straight to Line-In Left, SUB pin 5 to Line-In Right. Receive needs no parts at all.
+PTT (push-to-talk) is what switches a radio from receiving to transmitting. Hams call that keying the radio.
 
-Transmit is the only place a passive component shows up: Line-Out Left feeds a 10 kΩ / 1 kΩ divider (a −20.8 dB pad) into MAIN pin 1 (DATA IN). At full software level the radio sees at most about 115 mV rms, right around its nominal input and safely under the level where it starts cancelling transmission. A runaway software gain physically cannot overdrive the radio. That pad is a hardware seatbelt, and I like hardware seatbelts.
+RadioCTL already controls the radio over CI-V, Icom's serial protocol, which has a command for it: `1C 00 01` to transmit, `1C 00 00` to stop. No extra wires. That was the plan.
 
-I also added a small transistor buffer per band to read each socket's squelch line into the FTDI cable's modem-status inputs, but that is a story for another day. The interesting fight was PTT.
-
-## The plan was to key over CAT. The plan was wrong.
-
-RadioCTL already owns the CI-V port. The obvious design was to push-to-talk over CAT: send `1C 00 01` to key, `1C 00 00` to unkey, and read `1C 00` back to confirm. No extra wires. That is exactly what I wrote down in the first revision of the interface doc, and the IC-910H's command set backed it up: the [commissioning probe]({{< relref "radioctl-core" >}}) confirmed the radio answers `1C 00` for PTT state and accepts the keying command.
-
-Then I tested it on the air, sending APRS frames to my own HT. The log looked perfect:
+I tested it with APRS, a system hams use to send short data packets as audio tones. I sent packets to my own handheld:
 
 ```
 tx: granted owner=tnc kind=tnc
 tx: released ... keyed_for=0.96s
 ```
 
-The radio keyed and unkeyed cleanly every time. The HT heard a carrier and nothing else. No AFSK, no tones.
+The radio switched to transmit and back cleanly every time. The handheld heard a carrier with no tones on it.
 
-I spent a while convinced it was a level problem. It was not. The TX meter showed Dire Wolf's AFSK hitting the card's output at full scale, −3 dBFS RMS. The scope confirmed about 100 mV rms arriving at DATA IN, right where the radio wants it. ALSA was at 0 dB, no attenuation. Dire Wolf's own second channel even decoded the faint leakage of my packets, so the audio was *well-formed*. Every link in the chain was proven except one: the radio's internal routing.
+I spent a while convinced it was a level problem. The checks said otherwise:
 
-Here is what I eventually worked out. The IC-910H chooses its modulation source from how you keyed it:
+| Check | Result |
+|---|---|
+| Audio leaving RadioCTL | Full scale, −3 dBFS rms |
+| Sound card mixer | 0 dB, no attenuation |
+| Scope at the radio's audio input | About 100 mV rms, as the radio wants |
+| Direwolf, listening to the leakage on its other channel | Decoded my own packets |
 
-- Key it like a front-mic event and it listens to the mic.
-- Key it from the ACC SEND line and it listens to ACC audio.
-- Key it by grounding the DATA socket's PTT pin and it listens to DATA IN.
+Everything up to the radio worked. The explanation that fits is that the IC-910H picks its audio source from how it was switched to transmit:
 
-CI-V PTT behaves like a mic key-up, so the radio happily transmits a carrier and completely ignores the rear-panel audio I am feeding it. APRS goes out as silence on a shared channel, which is about the rudest thing you can do on 144.390.
+| How you key it | What it transmits |
+|---|---|
+| Front microphone button | The microphone |
+| SEND line on the accessory socket | The accessory audio input |
+| PTT pin on the data jack | The data jack's audio input |
+| CI-V command | Behaves like the microphone button |
 
-(I ran this past another AI assistant mid-debug, which cheerfully told me "the IC-910H does not support PTT via CI-V." That is wrong; it keys fine. It just keys the *wrong audio path*. Verifying claims against the actual radio instead of against confident prose is a recurring theme in this project.)
+A [later post](/blog/radio-ctl-ptt-on-air/) confirms the data jack row on the air.
 
-So CAT keying was out, not because it does not work, but because it works in a way that is useless to me. I needed to ground the radio's DATA MAIN pin 3 (PTTP) in hardware. The whole design and the evidence behind it live in a PTT-correction ADR in the repo, which superseded my original "PTT: CAT only" decision.
+With the CI-V command, the radio listens to a microphone nobody is using. APRS goes out as silence on a shared channel, which is about the rudest thing you can do on 144.390.
 
-## Why PTT is harder than "ground a pin"
+I also asked another AI assistant while I was debugging this. It told me that "the IC-910H does not support PTT via CI-V." That is wrong. It does, but it sends the wrong audio. I believed what I measured on the radio.
 
-Grounding pin 3 keys the radio. An NPN transistor to ground does that. If that were the whole requirement this would be a one-transistor circuit and a short post.
+## A gate that needs one line on and the other off
 
-The problem is *when* it must key, and, more to the point, when it must not. My FTDI cable is an FT232R, and its RTS and DTR lines are the only spare outputs I have. But those lines are not mine alone. On this host, ModemManager probes serial ports. pyserial opens a port with both lines asserted by default. So does minicom, so does Hamlib. The kernel's `ftdi_sio` driver asserts both RTS and DTR the instant *anything* opens the port, and releases both on close.
+To send the sound card's audio, I have to connect [pin 3 of the radio's data jack](audio-schematic.png) to ground. One transistor can do that. The difficult part is deciding what controls the transistor.
 
-If I keyed on plain RTS, the radio would transmit the moment any of those programs so much as glanced at `/dev/ttyUSB0`. Dire Wolf's own interface guide calls plain-RTS PTT "NOT a very good approach" for exactly this reason. I needed a gate that stays off through every accident: port open, boot, reboot, crash, `kill -9`, USB unplug, and some background daemon poking the port.
+My CI-V cable has an FTDI FT232R chip, which turns USB into serial. It has two spare outputs, RTS and DTR. They were meant for modems, and programs still switch them without asking. Opening the port in the usual way asserts both, and closing it releases both.
 
-## The RTS AND NOT-DTR gate
+If RTS alone keyed the radio, any program that opened the port would transmit. On my computer that includes ModemManager, which probes serial ports looking for modems. Direwolf's interface guide calls plain RTS "NOT a very good approach" for this reason.
 
-The trick is to key only on a combination that no accidental port-open ever produces: RTS asserted AND DTR released. When any program opens the port the kernel asserts *both* lines together, in a single USB request, so "both asserted" is the one state I can rely on to mean "something generic opened the port." I make that state do nothing.
+Accidents move both lines together. For a program to turn RTS on and leave DTR off, someone has to set it up that way on purpose. So the gate keys only on that combination.
 
-{{< figure src="ptt-schematic.png" alt="The RTS-AND-NOT-DTR PTT keying gate" href="ptt-schematic.png" target="_blank" nozoom=true >}}
+{{< figure src="ptt-schematic.png" alt="The RTS-AND-NOT-DTR PTT keying gate" caption="The gate as first built. C2 is 1 µF here, and 4.7 µF in the final version above." href="ptt-schematic.png" target="_blank" nozoom=true >}}
 
-The gate is two transistors:
+These outputs are active-low, so "asserted" means 0 V and "released" means 5 V. The two transistors split the work:
 
-- Q1, a BC557 PNP, sits high-side and is powered from the DTR pad itself. It can only conduct when DTR is high (released) *and* RTS pulls its base low through R1 (47 kΩ). R_BE (100 kΩ) holds it off otherwise.
-- Q2, a BC547 NPN, is driven by Q1's collector through R2 (10 kΩ) and does the actual work: it pulls PTTP to ground. R3 (47 kΩ) holds it off against leakage. Q2 sinks tens of milliamps, far more than the PTT line needs.
+- **Q3 makes the decision.** It takes its power from DTR and conducts only when DTR is high and RTS is low.
+- **Q4 does the switching.** When Q3 turns on, Q4 connects the radio's PTT pin to ground.
 
-Because Q1 is fed from DTR, if the cable is unplugged or unpowered there is no supply and the gate simply cannot key. That handles the unplugged case for free.
+Because Q3 is powered from DTR, an unplugged cable leaves the gate with no supply, and it can't key.
 
-Two small parts earn their place. There is a clamp diode, D1 (a 1N4001), across Q1's base-emitter: when RTS is high and DTR is low, Q1's base would otherwise sit 5 V above its emitter, right at the BC557's reverse limit, so D1 clamps it to about 0.6 V.
+The small parts cover the edge cases:
 
-And there is an RC debounce on Q2's base, a 4.7 µF cap (C2) plus a 1 nF ceramic for RF immunity next to a 100 W radio. The cap matters more than I expected, and it is the reason the final post exists.
+- R10 and R12 hold the transistors off when nothing drives them.
+- D1 protects Q3 when RTS is high and DTR is low. That puts 5 V backward across a junction rated for 5 V. Any silicon diode works there.
+- C1 keeps out radio interference, since this sits next to a 100 W transmitter.
+- C2 absorbs short glitches on RTS. It mattered more than I expected.
 
-The resulting truth table:
+This table is what the circuit promises:
 
-| State | RTS | DTR | Keys? |
+| State | RTS | DTR | Transmits? |
 |---|---|---|---|
-| Cable unplugged / FTDI unpowered | 0 V | 0 V | no (no supply) |
-| Port closed, boot, after reboot | high | high | no |
-| Any program opens the port | low | low | no |
-| RadioCTL keys | low | high | YES |
-| RadioCTL crashes or is killed while keyed | high | high | no, unkeys at once |
+| Cable unplugged | 0 V | 0 V | No, there's no supply |
+| Port closed, boot, after a reboot | High | High | No |
+| A program opens the port | Low | Low | No |
+| RadioCTL keys the radio | Low | High | **Yes** |
+| RadioCTL crashes or is killed while transmitting | High | High | No, it stops |
 
-That one "YES" row is a deliberate state RadioCTL sets by asserting RTS while keeping DTR released. Nothing else on the host produces it. And because `ftdi_sio` releases both lines on close, a crash or a `kill -9` drops the key immediately.
+The crash row works because Linux closes the port of a dead program, and closing it releases both lines.
 
-Backstopping all of it, the radio's own front-panel time-out timer is set to 3 minutes, and RadioCTL's [TX arbiter]({{< relref "radioctl-core" >}}) has its own dead-man (500 ms) and time-out (30 s for data, 180 s for voice) so a hung daemon cannot sit on the air.
+The FT232R can also be configured to invert these outputs, which would flip the whole table. A read-only script checked the chip's settings before I trusted any of this. Neither line was inverted.
 
-Before trusting any of this I had to confirm the FT232R's EEPROM was not inverting RTS or DTR, which would flip the whole table. A read-only script in the repo dumps and decodes the EEPROM so I could check the `invert_rts` / `invert_dtr` bits without writing anything to the chip. Both were off. Good.
+## If the software hangs
 
-## The whole interface on one sheet
+The gate can't detect a program that is alive but stuck with the line on. Timers cover that case:
 
-The PTT gate is the hard part, but it is only one corner of the board. Here is the complete schematic, with the two DATA jacks (J1 MAIN, J2 SUB), the receive lines going straight to the sound card, the R1/R2 divider that pads transmit audio into DATA IN, the per-band squelch readers (Q1 and Q2 buffering CTS and DSR), and the RTS-AND-NOT-DTR gate (Q3/Q4) down in the corner.
+- RadioCTL's [transmit arbiter](/blog/web-audio-direwolf/#voice-and-data-share-one-transmitter) stops after 500 ms without word from the browser, and after 30 seconds of data or 180 seconds of voice.
+- The radio's own time-out timer is set to 3 minutes on the front panel. It works even if the computer doesn't.
 
-{{< figure src="full-schematic.png" alt="Full audio and PTT interface schematic for the Icom IC-910H: DATA MAIN and SUB jacks, the transmit audio divider, the two squelch-reader transistors, and the PTT keying gate" href="full-schematic.png" target="_blank" nozoom=true >}}
+## One stereo sound card covers both receivers
 
-Nothing here is powered from a dedicated supply. The squelch readers borrow VCC from the FTDI cable, and the PTT gate runs entirely off the RTS and DTR lines it is reading, which is the whole reason it drops the key the instant the port closes.
+The IC-910H has two receivers, MAIN and SUB, each with its own data jack on the back. MAIN can also transmit.
 
-## Proving the truth table
+I wanted the two on separate channels. That way Direwolf, the program that decodes data packets, can tell me which receiver heard one. This rules out any USB dongle with a mono input.
 
-On paper the gate is airtight. On a bench, "on paper" is not a thing you get to say. Every row of that table is a claim about a real circuit, and each one has to be shown true with a scope probe on the RTS pad, the DTR pad, and Q2's collector standing in for the radio's PTT line.
+I chose the Behringer UCA202 (the UCA222 is the same hardware in another color). Linux supports it with nothing to install, and the numbers fit:
 
-That means every row, including the ones that must do nothing: unplug and replug during USB enumeration, open the port with pyserial, `cat` the port, `kill -9` the process mid-key, pull the cable while keyed. The gate has to stay quiet through every single one.
+| | Radio or requirement | UCA202 |
+|---|---|---|
+| Receive level | 100 to 300 mV rms | Accepts up to 1.26 V rms |
+| MAIN and SUB kept apart | Two channels | −77 dB crosstalk at 1 kHz |
 
-And then there is that debounce cap. A 1 ms glitch on RTS should be *rejected*, and whether it is depends entirely on C2. My first build used 1 µF and keyed on the glitch. That is a failure you only find by generating the glitch and watching the collector on a scope.
+Receive audio needs no parts at all. Each jack connects straight to one input of the card.
 
-Validating a truth table is as tedious as it sounds: set up the state, trigger the scope, screenshot, write it down, next row. But a PTT circuit that keys when it should not is a transmitter interfering with a shared band, so I do it. In [the validation post]({{< relref "ptt-circuit-validation" >}}) I put the circuit on the bench, walk through the rows with scope captures, and show how one capacitor value turned a glitch from a transmission into a non-event.
+## Two resistors limit the transmit audio
+
+Transmit audio needs one precaution. The radio expects about 100 mV rms, and the sound card can put out more than ten times that. R1 and R2 (10 kΩ and 1 kΩ) divide the card's output by 11.
+
+{{< figure src="audio-schematic.png" alt="Schematic of the MAIN data jack: the sound card output goes through R1 to pin 1 of the jack, and R2 connects that pin to ground" caption="R1 and R2, between the sound card output (J3) and the MAIN data jack (J1)." href="audio-schematic.png" target="_blank" nozoom=true >}}
+
+With the software at full volume, the radio gets 115 mV rms at most. The finished cable measured 108 mV on the bench. That is close to the level the radio wants, and below the point where it cancels the transmission.
+
+No software bug can overdrive the radio. I like limits that are built into the hardware.
+
+The two transistors in the middle of the [full schematic](full-schematic.png), Q1 and Q2, tell the computer whether each receiver is hearing a signal. This post doesn't cover them.
+
+## Every row of the table needs a test
+
+I had to measure every row of the gate's table, including the rows where nothing should happen. A circuit that transmits by accident interferes with everyone on the band.
+
+The first build failed. With [C2](ptt-schematic.png) at 1 µF, a 1 ms glitch on RTS keyed the transmitter. You only find that by creating the glitch and watching the output on a scope.
+
+Doing that by hand means setting up each state, triggering the scope, taking a screenshot, writing it down and starting again. So first I built [a tool to drive the bench from the command line](/blog/benchctl-bench-automation/). Then I used it to [test this circuit](/blog/ptt-circuit-validation/).

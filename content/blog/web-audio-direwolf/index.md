@@ -1,103 +1,115 @@
 +++
 date = '2026-11-21T09:00:00-07:00'
 draft = false
-title = 'The Web Interface, Part 1: Audio, Buffers, and Direwolf'
+title = 'The Web Interface, Part 1: Ham Radio Audio over WebRTC'
 tags = ['amateur-radio', 'golang', 'webrtc', 'direwolf', 'aprs', 'audio', 'tnc', 'icom', 'pion', 'svelte']
 categories = ['Projects']
 series = ['The RadioCTL Project']
-summary = "How RadioCTL feeds radio audio to Direwolf as lossless PCM, streams both bands to the browser over WebRTC, and routes transmit audio without double-keying."
+summary = "How one USB sound card feeds a browser and a packet decoder at once, why it uses WebRTC and not WebSocket, and why the transmit button can't get stuck."
+keyDesign = "One program owns the sound card"
 +++
 
-In the [previous post](/blog/radioctl-core/) I covered the core of RadioCTL: the Go daemon that owns the IC-910H's CI-V port and speaks a rigctld-compatible dialect so nothing else has to touch the serial line. That solved control. It said nothing about sound.
+I wanted to hear my radio in a browser tab and talk back through a laptop microphone. At the same time, I wanted to decode data packets from the same audio. All of that has to share one sound card and one transmitter.
 
-This post is about the audio half, which turned out to be the harder half. I want to hear the radio in a browser tab, talk back from a laptop mic, and run a software TNC for packet and APRS, all at the same time, through a single USB sound card and a single transmitter. That means one capture path has to fan out to three very different consumers, and exactly one transmit path has to arbitrate between a human voice and a modem that both want to key the radio.
+In RadioCTL, a slow browser can't disturb the packet decoder, and voice and data can't transmit over each other. If the browser disappears while I'm talking, the transmitter turns itself off half a second later.
 
-{{< figure src="audio-pipeline.svg" alt="Block diagram of the RadioCTL audio pipeline: radio to audio hub, fanned out to Direwolf over UDP and to the browser over WebRTC, with the transmit arbiter feeding audio back to the radio" href="audio-pipeline.svg" target="_blank" nozoom=true >}}
+{{< figure src="audio-pipeline.svg" alt="Block diagram of the RadioCTL audio pipeline: radio to audio hub, fanned out to Direwolf over UDP and to the browser over WebRTC, with the transmit arbiter feeding audio back to the radio" caption="Received audio fans out from the hub. Everything that transmits goes back through one arbiter." href="audio-pipeline.svg" target="_blank" nozoom=true >}}
 
-## One card, one owner
+This is the second post about RadioCTL, my browser-based controller for an Icom IC-910H. The [first post](/blog/radioctl-core/) covers how it controls the radio, and [how I built it with Claude Code](/blog/radioctl-core/#how-i-worked-with-claude-code). The code is [on GitHub](https://github.com/jescarri/radio-ctl).
 
-The sound card is a cheap Behringer UCA20x hanging off the IC-910H's DATA jacks. The radio is stereo by design here: the left channel is the MAIN receiver, the right channel is SUB. That single fact drives everything downstream, because MAIN and SUB are different receivers listening to different things, and a listener wants to mute or pan them independently.
+## One program owns the sound card
 
-The first rule I settled on is that radio-ctl opens the card, and nobody else does. Two processes fighting over an ALSA device is a bad time, and PipeWire "helpfully" grabbing the card is worse. So the daemon opens `hw:CARD=CODEC` directly through a pure-Go ALSA binding (I'm avoiding cgo across the whole project, the same reason I use `modernc.org/sqlite`), at a fixed 48 kHz, S16LE, stereo, in 10 ms periods. Nothing resamples on this path. The format constants live in `internal/audio`:
+The radio's audio comes in through a cheap Behringer UCA20x USB sound card. The IC-910H has two receivers, MAIN and SUB. MAIN arrives on the left channel and SUB on the right, so one stereo stream carries both.
 
-```go
-Rate         = 48000
-Channels     = 2
-PeriodFrames = Rate / 100 // one block = 10 ms
-```
+Two programs fighting over one Linux sound card ends badly, so only RadioCTL opens it. It reads 48,000 stereo samples per second in blocks of 10 ms, and every other program gets its audio from RadioCTL.
 
-Every 10 ms, one interleaved stereo block comes off the card and goes into the hub.
+## A slow listener doesn't affect the others
 
-## The hub and its ring buffers
+Each block goes to a hub, which copies it to everyone who is listening: the packet decoder, the browser, the recorder. Each listener has its own short queue. If a queue is full, the hub drops that block for that listener, counts it, and moves on.
 
-`audio.Hub` is the fan-out point. A consumer subscribes and gets back a `Tap`, which is just a bounded channel of blocks plus a dropped-block counter. The hub pushes each captured block to every tap, and here is the part that matters for real-time audio: the hub never blocks on a slow consumer. If a tap's queue is full, the block is dropped and counted, and the tap sees it later as a gap in the block sequence number.
+Dropping audio sounds wrong, but waiting is worse. If the hub waited for one slow listener, the sound card's own buffer would overflow and everyone would lose audio.
 
-```go
-// The hub pushes without ever blocking; when the queue is full the block is
-// dropped and counted, so a slow consumer only hurts itself.
-```
+Blocks are numbered, so a listener can tell when it missed one. The recorder fills the gap with silence, which keeps the recording in time.
 
-That is the whole philosophy of the buffering. There is no single global jitter buffer trying to smooth everything. There is a small bounded ring per consumer, and a slow consumer degrades alone instead of stalling the capture goroutine and causing an ALSA overrun that would hurt everyone. The recorder, for instance, detects a sequence gap and writes silence plus an overrun marker rather than drifting out of sync. The browser, as you'll see, gets its real jitter buffer for free somewhere else entirely.
+## Direwolf decodes the packets
 
-The hub also runs a per-band software squelch. Outside satellite mode each band's browser track is gated so you don't listen to open-squelch hiss all day. But there's a hard carve-out: the audio going to the TNC is never gated. More on why in a second.
+APRS is a system hams use to share positions and short messages over the radio. Each message is a data packet sent as a burst of audio tones, and it takes a modem to turn the tones back into data.
 
-## Feeding Direwolf lossless PCM
+[Direwolf](https://github.com/wb2osz/direwolf) is an open-source modem that has done this well for years. I decided to run it as a child process of RadioCTL instead of writing a decoder.
 
-RadioCTL doesn't implement AFSK demodulation. [Direwolf](https://github.com/wb2osz/direwolf) does that beautifully and has for years, so the design (written up in ADR-0001 in the repo) is to spawn Direwolf as a supervised child process and treat it as a soundcard modem that happens not to own a soundcard.
-
-The trick is Direwolf's UDP audio input. Instead of `ADEVICE plughw:...`, the generated Direwolf config says:
+Direwolf normally opens the sound card itself. These two lines of its configuration change that:
 
 ```
 ADEVICE UDP:7355 file:FILE=tx.fifo
 ACHANNELS 2
 ```
 
-So radio-ctl's `audio.UDPForwarder` subscribes to the hub, and for every 10 ms block it writes one datagram of raw S16LE interleaved stereo to `127.0.0.1:7355`. Direwolf reads that as two independent radio channels, channel 0 on MAIN and channel 1 on SUB, and decodes both. It's loopback-only on purpose: lossless PCM never leaves the host.
+The first makes Direwolf read audio from a local network port, where RadioCTL sends every 10 ms block. It also sends Direwolf's own transmit audio to a file, which comes up again below. The second line makes it treat left and right as separate radios, so it decodes both receivers.
 
-This is exactly why the TNC path can't be squelched or run through a codec. AFSK decode margin, and the FX.25 forward error correction on top of it, degrade the moment you lossy-compress or chop the audio. The browser can have its lightly-compressed, squelched, noise-reduced stream. Direwolf gets the raw detector audio, byte for byte. When Direwolf is stopped, the UDP writes just return `ECONNREFUSED` and get counted; nothing breaks.
+Direwolf always gets the original samples. Compressing the audio, or muting the noise between transmissions, makes weak packets harder to decode. The browser's copy gets both treatments, because there they save bandwidth and spare my ears.
 
-Decoded frames come back to radio-ctl over Direwolf's AGW TCP interface, where a pure-Go client in `internal/tnc/agw` turns them into AX.25 frames, then APRS objects, then rows in SQLite and events on the bus. But frame decoding is a post for another day; this one is about the sound.
+## Why WebRTC and not WebSocket
 
-## Streaming to the browser: WebRTC, not WebSocket
+RadioCTL already used a WebSocket for live updates, and sending audio the same way looked simpler. I asked Claude Code why it should be WebRTC instead, and we compared the two before settling on it.
 
-The obvious thing is to shove PCM down a WebSocket and decode it with an AudioWorklet. I tried to talk myself into it and couldn't. WebSocket runs over TCP, and TCP's head-of-line blocking means a little Wi-Fi loss turns into steadily growing delay, with no jitter buffer, no concealment, no FEC. For a turn-taking repeater conversation, latency that only grows is useless.
+The difference shows when Wi-Fi loses a packet:
 
-So receive audio goes over WebRTC, using [Pion](https://github.com/pion/webrtc), which is pure Go and embeds right in the binary. No external SFU, no media server. Signaling is a single HTTP POST in the WHEP style: the browser sends an SDP offer to `POST /api/v1/audio/session`, radio-ctl answers, and media flows directly over UDP from then on. A `DELETE` hangs up.
+| | WebSocket | WebRTC |
+|---|---|---|
+| Runs over | TCP | UDP |
+| After a lost packet | Later audio waits for the resend | Playback continues and hides the gap |
+| Delay on bad Wi-Fi | Keeps growing | Managed by the browser |
+| Playback buffer | You write it | Built into the browser |
 
-The browser side, a Svelte front end, adds two receive-only transceivers up front:
+On a repeater, people take turns talking. If the delay only grows, you start talking over them. The design target was under 300 ms each way on my home network.
+
+On the server, [Pion](https://github.com/pion/webrtc) provides WebRTC as a Go library, so there's no separate media server to run. The browser asks for two receive-only tracks:
 
 ```js
 const main = pc.addTransceiver('audio', { direction: 'recvonly' });
 const sub  = pc.addTransceiver('audio', { direction: 'recvonly' });
 ```
 
-Two tracks, MAIN and SUB, kept separate all the way to the browser so WebAudio can give each its own gain, mute and pan. The satellite preset, for example, brings up the downlink and mutes the other band.
+Keeping MAIN and SUB apart lets me set the volume, mute and left-right position of each receiver.
 
-The codec today is plain G.711 PCMU: 8 kHz, 64 kbit/s, trivial to do in pure Go, and completely adequate for 300 to 3000 Hz radio audio on a LAN. Opus is wired behind an interface for later; PCMU shipped first because the pure-Go Opus ports were still immature when I needed something working.
+The audio is encoded as G.711, the 64 kbit/s format used by digital phone lines. Radio voice only spans about 300 to 3000 Hz, so phone quality is enough. Opus would need less bandwidth, but the pure-Go versions were still immature when I needed one.
 
-And that jitter buffer I promised? It's the browser's. WebRTC's adaptive jitter buffer, concealment and all, has years of use behind it and runs on the client, so radio-ctl's server side stays as small bounded rings and Pion does the smoothing per listener.
+## The transmit button can't get stuck
 
-## Transmit: one path, arbitrated
+PTT (push-to-talk) switches the radio from receiving to transmitting. A PTT button on a web page is a risk, because the page can vanish while the button is down.
 
-Two different things want to key the radio: your voice from the laptop mic, and Direwolf when it has a packet to send. They share one DATA IN pin and one PTT. They must never transmit at once.
+So the button has to keep proving it's pressed. While I hold it, the browser sends a message like this every 100 ms:
 
-The mic goes up over WebRTC as a single track, captured with `getUserMedia` (`autoGainControl: false`, because the radio has its own ALC).
+```json
+{"ptt":true,"seq":42}
+```
 
-PTT is deliberately momentary and un-stickable. While you hold the button or the space bar, the browser sends `{"ptt":true,"seq":n}` every 100 ms over a WebRTC data channel named `ptt`, and the server unkeys after 500 ms of silence. Close the tab, drop the Wi-Fi, suspend the laptop, and the transmitter unkeys on its own. The server's dead-man timer is the authority. The browser is only best-effort.
+If the server hears nothing for 500 ms, it stops transmitting. Closing the tab, losing Wi-Fi or shutting the laptop all end the same way. The server makes the decision, because the browser may be the part that failed.
 
-Direwolf's transmit audio is a separate story, and a slightly comical one. Direwolf 1.7 can only *play* into an ALSA device, so I point it at the ALSA `file` plugin, which writes raw stereo into a named FIFO in its working directory. (Direwolf truncates long device names, so it has to be a short relative path.) On the Go side, `audio.LoopbackSource` reads that FIFO back as an audio source. Each transmission arrives as a burst of samples.
+## Voice and data share one transmitter
 
-Both sources converge on the TX arbiter (`internal/txarb`). There is at most one active lease, owned by either `voice:<session>` or `tnc`. The generated Direwolf config has no PTT line at all, enforced by a unit test, so Direwolf cannot key anything.
+Direwolf needs to transmit too, and never at the same time as my voice. Both go through the arbiter, a piece of code that lets one source transmit at a time.
 
-When TX audio shows up in the FIFO, radio-ctl asks the arbiter for the lease. It gets one only if all of these hold:
+Direwolf can't switch the radio to transmit. Its configuration has no PTT setting, and a unit test keeps it that way. All it can do is write audio to `tx.fifo`, a named pipe that RadioCTL reads.
 
-- transmit is allowed
+When audio appears in the pipe, RadioCTL asks the arbiter for the transmitter. The answer is yes only if all of these are true:
+
+- RadioCTL was started with `--allow-transmit`
+- packet transmission is turned on
 - a callsign is configured
-- no voice lease is active
-- the frequency is in the right window
+- nobody is transmitting already
+- the frequency is inside the allowed range, if I set one
 
-Then it keys CI-V, waits for the ACK, pauses 30 ms for switch-over, and plays the queued audio from its first sample. When the queue drains it releases the lease, after a short tail hold and a PTT read-back to confirm the radio unkeyed. Every grant, deny and release is logged and published on the bus.
+If any check fails, the packet is discarded, so it can't go out late. If they all pass, RadioCTL does this:
 
-The payoff is that there is exactly one place in the code where the transmitter gets keyed, for voice and data alike. I can unit-test it against a fake radio and assert the ordering, the drain-before-unkey, the watchdog timeout, and that Direwolf never found its way to a real PTT path.
+1. Switches the radio to transmit and waits for it to confirm.
+2. Waits 30 ms for the radio to change over.
+3. Plays the audio from the first sample.
+4. When the audio runs out, waits 20 ms and switches back to receive.
+5. Asks the radio to confirm that it stopped.
 
-Next is [satellite tracking](/blog/web-satellite-tracking/): Doppler correction across both VFOs, and hearing your own downlink while you transmit on the uplink. That full-duplex trick leans on everything here.
+With a single path to the transmitter, tests can check that order against an emulated radio.
+
+The first version had a flaw the emulator couldn't show. When the IC-910H is switched to transmit over its control cable, it ignores the audio from the sound card and sends silence. The [PTT hardware post](/blog/ptt-hardware-interface/) covers how I found that, and the circuit that fixed it.
+
+Next is [satellite tracking](/blog/web-satellite-tracking/): correcting both frequencies as a satellite passes, and hearing my own signal come back while I transmit.

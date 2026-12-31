@@ -1,77 +1,60 @@
 ---
-title: "A Mini HAL for the Compute Board, and Two Hardware Bugs an AI Helped Me Find"
-seoTitle: "A Mini HAL for the Compute Board and Two Hardware Bugs"
+title: "ComputeBoardHal: an ESP32 library for the compute board"
+seoTitle: "ESP32 invalid header 0xffffffff and the GPIO12 strapping pin"
 date: 2026-07-05T22:47:00-07:00
 draft: false
 tags: ["esp32", "hal", "firmware", "platformio", "low-power", "debugging", "ai", "hardware", "iot", "open-source"]
 categories: ["Projects"]
-summary: "I paired with an AI coding agent to write my compute board firmware. It also helped me trace a flaky boot to a strapping pin and a stubborn debounce cap."
+summary: "My ESP32 board booted only sometimes. The cause was the config button: a resistor and a capacitor on GPIO12, a pin the chip reads to pick its flash voltage."
+keyDesign: "I can test the library's logic on a laptop"
 ---
 
-{{< figure src="featured.png" alt="compute-board 3D render, top view" href="featured.png" target="_blank" nozoom=true >}}
+My new compute board booted only some of the time.
 
-The compute board booted. Then it did not. Then it did again.
+I had sat down to write firmware for the [compute board](/blog/compute-board/), a low-power ESP32 board that other boards stack on. I did most of it with an AI coding agent driving the keyboard. The session produced a small library, and I can test its logic on a laptop with no board attached. It also exposed two hardware bugs.
 
-That flicker in the boot log is where this story starts.
+Both bugs were in the circuit of one push button. A resistor and a capacitor, the usual parts for reading a button, were making the ESP32 use the wrong voltage for its memory.
 
-I recently finished the [compute board](/blog/compute-board/), a stackable low-power ESP32 core. A bare PCB is only half the job. It still needs firmware that knows the board: which pin turns on the secondary rail, which one reads the config button, how to put everything to sleep and pull almost nothing. So I sat down to write a small hardware abstraction layer for it, and I did most of it with an AI coding agent driving the keyboard.
+{{< figure src="featured.png" alt="3D render of the compute board, top view, with the CONF button, resistor R8 and capacitor C7 in the bottom right corner" caption="The CONF button is at the bottom right, next to R8 and C7. Both parts had to come off." href="featured.png" target="_blank" nozoom=true >}}
 
-Two things came out of that session. A working HAL, and two hardware bugs that had nothing to do with software.
+## How I worked with the AI agent
 
-## The setup
+I designed the board. The agent, Claude, did most of the typing: it traced the [schematic](https://github.com/jescarri/compute-board/blob/b336f07/compute-board.kicad_sch), wrote the boilerplate and kept the tests passing. It was also quick to form a theory from a boot log and check it against the datasheet.
 
-The compute board carries an ESP32-WROOM-32E and the same two-rail power design from my LoRa nodes. One rail is always on for the MCU. The second rail, VCC_AUX, only powers up when the ESP32 is awake, so every peripheral goes fully dark in deep sleep. One GPIO enables that rail. Another reads a config button.
+I had the board on the bench, and I corrected the agent when a theory didn't match the real hardware.
 
-The agent's first useful trick: instead of me reading the schematic pin by pin, it parsed the KiCad netlist and traced every net back to the ESP32. It came back with the map. Rail enable on GPIO13. Config button on GPIO12. LED on GPIO15. I2C, SPI, the header pins, all of it. That saved me an hour of squinting at a schematic PDF.
+## I can test the library's logic on a laptop
 
-## Bug one: the board that would not boot
+The result is a HAL (hardware abstraction layer), a library that knows the board so the application doesn't have to. It has two parts:
 
-With the HAL compiled and flashed, the serial console showed this on power up:
+- **The decisions** are plain C++ with no hardware calls: which pins to disconnect, what a button reading means, how to prepare for sleep.
+- **The driver** is a thin layer that carries out those decisions on the chip.
 
+A wrong decision can stop the board from booting, so the decisions have unit tests. This one checks that the library never disconnects GPIO0, the pin that chooses between running the program and waiting for a new one:
+
+```cpp
+void test_plan_never_hiz_boot_pin(void) {
+    // GPIO0 must keep its pull-up for the boot strap, so registering it must NOT
+    // promote it to Hi-Z; it stays a reset pin (never isolated by the driver).
+    const int regs[] = {kPinBoot};
+    SleepPlan plan   = SleepPlan::build(regs, 1);
+    TEST_ASSERT_FALSE(plan.hasHiZ(kPinBoot));
+    TEST_ASSERT_TRUE(plan.hasReset(kPinBoot));
+}
 ```
-rst:0x1 (POWERON_RESET)
-invalid header: 0xffffffff
-invalid header: 0xffffffff
-...
-rst:0x10 (RTCWDT_RTC_RESET)
-```
 
-Seven failed reads, then the RTC watchdog steps in, then it boots. Sometimes. It was intermittent, which is the worst kind.
+The tests run on every push, with no board attached and no simulated hardware.
 
-The config button sits on GPIO12. On the ESP32, GPIO12 is also MTDI, one of the boot strapping pins. Its level at reset picks the flash voltage: low means 3.3V, high means 1.8V. My flash is a 3.3V part. When GPIO12 reads high at reset, the chip talks to the flash at 1.8V and reads back garbage, which is the 0xffffffff in the log.
+## What the library does for you
 
-My config button network pulled GPIO12 high with a 10k resistor. That resistor was forcing the wrong flash voltage on every boot.
+It handles four things:
 
-The fix is to let the pin sit low at reset. The ESP32 already has an internal pull-down on GPIO12 that is active during reset, so removing the external pull-up is enough to strap it right. The button still needs a pull-up to be readable, so the HAL turns on the internal pull-up at runtime, after the strap has already been sampled. One resistor off the board, and the boot log went clean.
+- **Pin names:** every pin has a name in one header file, so there are no magic numbers in your sketch.
+- **Power rail:** `begin()` turns on the second rail, which feeds the peripherals, and `enableAuxRail()` and `disableAuxRail()` control it afterwards.
+- **Config button:** `isConfigAsserted()` returns true while the button is pressed.
+- **Deep sleep:** one call disconnects the pins, turns the rail off, powers down the parts of the chip that aren't needed, and sleeps. You can choose to keep the RTC memory, which survives sleep.
 
-## Bug two: the capacitor that remembered
-
-Removing the resistor fixed cold boots. Warm resets still failed now and then. Same invalid header, same watchdog recovery.
-
-This one took longer to see. The config button also had a debounce capacitor to ground. During normal operation the HAL holds GPIO12 up with the internal pull-up, which charges that cap to 3.3V. On a warm reset the board never loses power, so the cap is still holding its charge when the ROM samples the strap. For a few milliseconds GPIO12 reads high, the flash voltage strap goes wrong, and the boot fails until the cap slowly bleeds down through the weak internal pull-down.
-
-The capacitor was quietly storing the exact voltage that broke the strap, then handing it back on the next reset.
-
-Pulling the cap fixed it. The button is clean enough without it, and the HAL can debounce in software if it ever needs to. After that every boot came up POWERON, first try, no invalid headers.
-
-There is a firmware side to this too. When the HAL enters deep sleep it now drives GPIO12 low and latches it there, so the wake reset straps correctly instead of trusting whatever the pin happened to be holding.
-
-## The bug that was mine, not the board's
-
-One more, because it is a good lesson. For a while the secondary rail would not turn on at all. GPIO13 measured low even though the code drove it high. GPIO13 is an RTC pad, and the raw ESP-IDF gpio calls I reached for first did not reliably take it high. The agent found it by diffing against my LoRa firmware, which drives the same pin with plain Arduino pinMode and digitalWrite and has run for a year. I switched to those, and the rail came up.
-
-Proven code on the bench beats the cleaner API when the pad is fighting you.
-
-## The HAL
-
-What came out of the session is a small PlatformIO library for the board. It does four things.
-
-- Pin definitions traced from the schematic, in one header. No magic numbers scattered across your sketch.
-- Secondary rail control, `enableAuxRail()` and `disableAuxRail()`, with `begin()` bringing it up on start.
-- A config button probe. `isConfigAsserted()` returns true when the button is pressed.
-- Deep sleep. One call floats every registered GPIO to high impedance, holds the rail off, powers down the RTC domains, and sleeps. The RTC domains are configurable if you want to keep RTC memory across a nap.
-
-Using it looks like this:
+A complete program looks like this:
 
 ```cpp
 #include <ComputeBoardHal.h>
@@ -89,22 +72,88 @@ void setup() {
 
   // read sensors, transmit, whatever the app does...
 
-  board.deepSleepSeconds(60);        // Hi-Z everything, rail off, sleep
+  board.deepSleepSeconds(60);        // pins disconnected, rail off, sleep
 }
 
 void loop() {}
 ```
 
-One design choice I like. The parts that make decisions, which pins to float, what a button reading means, how to build the sleep plan, are plain C++ with no hardware calls. They run as unit tests on a laptop, no GPIO to mock. The thin layer that actually poked the registers is the only part that needs the chip. So most of the library gets tested on every commit with no board attached.
+The code is on GitHub: [compute-board-hal](https://github.com/jescarri/compute-board-hal).
 
-Code is on GitHub: [compute-board-hal](https://github.com/jescarri/compute-board-hal).
+## The agent read the schematic for me
 
-## What the AI was good at, and what it was not
+Firmware needs to know what each pin of the microcontroller connects to. Working that out usually means following lines on a schematic, one pin at a time.
 
-It was good at the mechanical work. Tracing nets, writing boilerplate, keeping the tests green, remembering which pin was which. It was quick to form a hypothesis from a boot log and quick to check it against the datasheet.
+The agent read the [design file](https://github.com/jescarri/compute-board/blob/b336f07/compute-board.kicad_sch) from KiCad, the program I used to draw the board. It extracted the netlist, which is the list of every connection, and traced each one back to the ESP32. These are the pins that matter in this post:
 
-It was also confidently wrong more than once. It spent a while blaming a misbehaving LED on the 3.3V rail being too low, until I pointed out that the same LED runs fine on my LoRa board. The move that worked was treating it like a sharp junior who has read every datasheet but has never held the board. I brought the physical truth, it brought the search speed.
+| Pin | Connected to |
+|---|---|
+| GPIO13 | Turns the second power rail on and off |
+| GPIO12 | The config button |
+| GPIO15 | The LED |
 
-## Next week
+It mapped the buses and the header pins too. That saved me an hour of squinting at a schematic PDF.
 
-The interesting number is still missing: the real deep-sleep current. On paper the HAL is doing all the right things, GPIOs floating, rail down, RTC domains off. Next week I put it on the power analyzer and measure what it actually draws asleep. Stay tuned for that one.
+The second power rail, `VCC_AUX`, feeds the peripherals. It's only on while the ESP32 is awake, so they take no power in deep sleep.
+
+## Bug one: a resistor picked the wrong voltage
+
+With the first firmware on the board, this appeared in the serial console at power-up:
+
+```
+rst:0x1 (POWERON_RESET)
+invalid header: 0xffffffff
+invalid header: 0xffffffff
+...
+rst:0x10 (RTCWDT_RTC_RESET)
+```
+
+The ESP32 tried to read its program from flash memory seven times and got garbage. Then the watchdog, a timer that restarts the chip when it gets stuck, stepped in.
+
+After that it sometimes booted. Intermittent bugs are the worst kind.
+
+The config button is on GPIO12, and that pin has a second job. It's a strapping pin: the ESP32 reads it for an instant at reset to configure itself. GPIO12 selects the voltage for the flash memory:
+
+| GPIO12 at reset | Flash voltage |
+|---|---|
+| Low | 3.3 V |
+| High | 1.8 V |
+
+My flash is a 3.3 V part. The button circuit had a 10 kΩ pull-up (R8), a resistor that keeps the pin high until somebody presses the button. So on every reset, that resistor was asking for 1.8 V.
+
+{{< figure src="config-button-schematic.png" alt="Schematic of the config button: R8, 10 kilohms, pulls CONFIG_ENA up to VCC_AUX, and C7, 1 microfarad, connects it to ground next to the button" caption="The button circuit with the two bugs marked. CONFIG_ENA is GPIO12, R8 is the pull-up, and C7 is the capacitor from bug two." href="config-button-schematic.png" target="_blank" nozoom=true >}}
+
+The fix was to remove it. The ESP32 has its own pull-down on GPIO12, active during reset, that selects 3.3 V. The button still needs a pull-up to be readable, so the firmware turns on the one inside the chip after the ESP32 has booted.
+
+Cold boots were clean after that.
+
+## Bug two: a capacitor kept its charge after a reset
+
+Warm resets, where the board restarts without losing power, still failed now and then. The log showed the same invalid header and the same watchdog.
+
+This one took longer to see. The button also had a [debounce capacitor, C7](config-button-schematic.png), which smooths out the electrical noise of a button press. A capacitor stores charge, and that was the problem:
+
+1. While the board runs, the internal pull-up holds GPIO12 high and charges the capacitor to 3.3 V.
+2. On a warm reset, the power stays on and the capacitor keeps its charge.
+3. For a few milliseconds, GPIO12 still reads high, and the ESP32 selects 1.8 V.
+4. The boot fails until the weak internal pull-down drains the capacitor.
+
+I removed the capacitor too. The button is clean enough without it, and the firmware can filter the noise if it ever needs to. After that, every boot worked the first time, with no invalid headers.
+
+Waking from deep sleep is also a reset, so the firmware protects that case as well. Before sleeping, it drives GPIO12 low and holds it there.
+
+## Bug three: I used the wrong GPIO functions
+
+For a while, the second power rail would not turn on at all. GPIO13 measured low even though the code set it high.
+
+I had used the low-level functions from ESP-IDF, the chip maker's own framework. GPIO13 is an RTC pad, a pin that is also wired to the part of the chip that stays on during sleep. Those functions did not reliably take it high.
+
+The agent found the answer by comparing the code with my LoRa node firmware. That one drives the same pin with Arduino's plain `pinMode` and `digitalWrite`, and has run for a year. I switched to those, and the rail came up.
+
+## Where the agent was wrong
+
+It was confidently wrong more than once. It spent a while blaming a misbehaving LED on the 3.3 V rail being too low. Then I pointed out that the same LED runs fine on my LoRa board.
+
+I treated it like a sharp junior engineer who has read every datasheet but has never held the board. It searched the documents quickly, and I checked its theories on the real hardware.
+
+One number is still missing here: how much current the board takes in deep sleep. The [next post](/blog/compute-board-deepsleep/) measures it, and it was too high.

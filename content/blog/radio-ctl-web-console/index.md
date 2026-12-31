@@ -1,85 +1,98 @@
 +++
 date = '2026-11-15T09:00:00-07:00'
 draft = false
-title = 'radio-ctl in daily use: a tour of the web console'
+title = "The RadioCTL web console"
 tags = [ 'amateur-radio', 'ic-910', 'web-ui', 'svelte', 'aprs', 'satellites', 'repeaters', 'doppler' ]
 categories = ['Projects']
 series = ["The RadioCTL Project"]
-summary = "A tour of the finished radio-ctl web console: tuning the IC-910H, storing repeaters, chasing Doppler on satellites, and running APRS others can hear."
+summary = "A tour of RadioCTL, the web console for my Icom IC-910H: tuning, repeaters, satellite tracking with Doppler, and APRS packets that other stations hear."
+keyDesign = "none: a tour, the design decisions are in the earlier posts of the series"
 +++
 
-Seven posts got us here:
+I replaced the front panel of my Icom IC-910H with a web page. From a browser I can tune it, talk through it, follow a satellite and send data packets that other stations pick up.
 
-- [the control core that talks to the radio](/blog/radioctl-core/)
-- [the lossless web audio path with Direwolf](/blog/web-audio-direwolf/)
-- [the satellite tracking math](/blog/web-satellite-tracking/)
-- [the PTT hardware](/blog/ptt-hardware-interface/)
-- [benchctl, the bench automation](/blog/benchctl-bench-automation/)
-- [the PTT bench validation](/blog/ptt-circuit-validation/)
-- [wiring the PTT gate into the software and the first real transmission](/blog/radio-ctl-ptt-on-air/)
+One of those packets went out over my radio, was heard by a station I have never met, and ended up on a public map. This post is a tour of the page that sent it.
 
-Each of those got one subsystem working on its own. Everything runs end to end now, so this post is a tour of the console as it stands. Open a browser, point it at the daemon, and the whole IC-910H is in front of you. Where something has internals worth reading, I link back to the post that covers it.
+{{< figure src="radio-console.png" alt="The Radio page drawn as an IC-910H front panel, with amber VFO display, mode and band buttons, and physical-style knobs" caption="The Radio page. MAIN is on a local repeater, SUB on 435.583.06 MHz." href="radio-console.png" target="_blank" nozoom=true >}}
 
-## The layout
+This is the last of eight posts about RadioCTL. The first explains [how I built it with Claude Code](/blog/radioctl-core/#how-i-worked-with-claude-code). The code is [on GitHub](https://github.com/jescarri/radio-ctl). The rest cover the parts:
 
-The nav across the top is one tab per job: Radio, Repeaters, Satellites, Tracking, TNC, Settings. A strip pinned above every page carries the audio controls, a PTT button, and the transmit state, so I can hear the radio and key it from wherever I am in the app.
+1. [The core that talks to the radio](/blog/radioctl-core/)
+2. [Audio in the browser, and the packet decoder](/blog/web-audio-direwolf/)
+3. [Satellite tracking](/blog/web-satellite-tracking/)
+4. [The transmit circuit](/blog/ptt-hardware-interface/)
+5. [benchctl, the tool that runs my test bench](/blog/benchctl-bench-automation/)
+6. [Testing the transmit circuit](/blog/ptt-circuit-validation/)
+7. [The first packets on the air](/blog/radio-ctl-ptt-on-air/)
 
-The defaults lean cautious on purpose. Transmit stays off until I arm it, a stuck key times out on its own at 180 seconds for voice and 30 for data, and the squelch gates follow the radio's own hardware lines unless I open them by hand.
+## The page follows the real radio
 
-## Radio page
+There is one tab per job: Radio, Repeaters, Satellites, Tracking, TNC and Settings. The audio controls stay at the top of all of them, so I can keep listening while I do something else.
 
-{{< figure src="radio-console.png" alt="The Radio page drawn as an IC-910H front panel, with amber VFO display, mode and band buttons, and physical-style knobs" href="radio-console.png" target="_blank" nozoom=true >}}
+The Radio page is drawn to match the front panel, and it's my favorite part of the project. When I turn the real dial, the numbers on the page move with it, because RadioCTL reads the radio back all the time. I still watch it do that with the radio next to the screen.
 
-The Radio page is a faithful IC-910H skin, and it is my favorite part of the whole project. Mode, band, the two VFOs, the dials and the row of knobs are all there, drawn to match the real panel. In the shot MAIN sits on 146.940.00 FM with a minus-duplex repeater shift and an 88.5 tone, and SUB is parked on 435.583.06.
-
-It also mirrors the physical radio live. Turn the real front-panel dial and the display here moves to match, because the daemon reads the radio back rather than only writing to it. That read-back loop is the premise of [the control core](/blog/radioctl-core/). I still watch it track the dial on the radio sitting next to the screen.
-
-Here it is listening to a repeater through the browser:
+Here it is playing a repeater through the browser:
 
 {{< youtube ttTYuVLs_y8 >}}
 
-## Repeaters page
+## Transmitting is off until I allow it
 
-{{< figure src="repeaters.png" alt="The Repeaters page with an add-a-repeater form and a saved repeater list" href="repeaters.png" target="_blank" nozoom=true >}}
+The PTT button (push-to-talk, the one that makes the radio transmit) is only on the pages where I operate: Radio, Tracking and TNC. It does nothing until I enable transmitting for that session.
 
-The Repeaters page is pure convenience. I type a repeater's output frequency and the shift and offset fill themselves in from the band plan, I pick the tone, give it a name, and save. The saved list shows each repeater's output, input and tone, with a Tune button that sets the radio to it in one click, shift and CTCSS already applied. A CSV import brings in a whole region at once. No more thumbing the dial and trying to remember whether this one is a minus offset.
+If something gets stuck, a timer stops the radio after 180 seconds of voice or 30 seconds of data.
 
-## Satellites page
+## The page works out repeater offsets
 
-{{< figure src="satellites.png" alt="The Satellites page showing a satellite database with AO-7 selected and its transponder details" href="satellites.png" target="_blank" nozoom=true >}}
+A repeater is a station, usually on high ground, that listens on one frequency and retransmits on another, so small radios reach further. To use one you need its output frequency, the offset to its input, and usually a tone that opens it.
 
-The Satellites page is my transponder database. Each satellite carries its transponders with real frequency ranges. AO-7 in the shot is a Mode B linear transponder that inverts: uplink 432.125-432.175 MHz LSB on SUB, downlink 145.925-145.975 MHz USB on MAIN, plus its CW beacons.
+{{< figure src="repeaters.png" alt="The Repeaters page with an add-a-repeater form and a saved repeater list" caption="A saved repeater: output 146.940 MHz, input 600 kHz lower, tone 88.5 Hz." href="repeaters.png" target="_blank" nozoom=true >}}
 
-The orbital elements come from CelesTrak and sync on their own (96 sets, last pulled under an hour before the screenshot), and I can paste a TLE by hand for something fresh off the pad.
+I type the output frequency and the page fills in the offset from the band plan. I pick the tone, give it a name and save it. After that, one click on Tune sets everything.
 
-Set up radio turns on satellite mode and parks both receivers at the nominal frequencies. Track follows the pass with Doppler correction. Gpredict works too if you prefer it: point it at the daemon's rigctld on port 4532 as a Duplex TRX, VFO up on SUB and down on MAIN. Just do not run both trackers at once, or they fight over the dial. The correction math is in [the satellite tracking post](/blog/web-satellite-tracking/).
+A CSV file can bring in a whole region at once. No more thumbing the dial and trying to remember which way the offset goes.
 
-## Tracking page
+## Each satellite has its channels listed
 
-{{< figure src="tracking.png" alt="The Tracking page with a Doppler preview table, world map ground track, antenna gauge, polar sky plot, and upcoming passes" href="tracking.png" target="_blank" nozoom=true >}}
+Each satellite in my list has its channels, with the frequencies and modes for each direction.
 
-The Tracking page is the live pass view, dense on purpose. The Doppler preview shows the actual numbers: an ISS downlink nominal 145.80000 MHz pulled up to 145.80335 by a +3.345 kHz shift, the uplink corrected the other way down to 145.19667. This is a simplex satellite, so both sides ride the radio's duplex offset on one receiver. Next to the frequencies are the live look angles (azimuth, elevation, range, range rate) and a countdown to the next AOS.
+{{< figure src="satellites.png" alt="The Satellites page showing a satellite database with AO-7 selected and its transponder details" caption="AO-7 has one two-way channel and two beacons." href="satellites.png" target="_blank" nozoom=true >}}
 
-A world map draws the ground track and footprint, an antenna gauge shows where to aim, and a polar plot shows the arc of the coming pass. The upcoming-passes table lists what is next with max elevation and direction: ISS in about half an hour at 58 degrees, then AO-7 and RS-44 later the same evening.
+AO-7's two-way channel is a linear transponder: it relays a slice of spectrum 50 kHz wide. It listens between 432.125 and 432.175 MHz and repeats what it hears between 145.925 and 145.975 MHz, flipped over. The orbit data comes from CelesTrak on its own, and I can paste in a set for something newly launched.
 
-Once Track is running the daemon holds both frequencies on Doppler for the whole pass, and I can still nudge either dial, with the other side following to stay in step.
+*Set up radio* puts both receivers on the right frequencies. *Track* does that and follows the pass.
 
-## TNC page
+[Gpredict](https://github.com/csete/gpredict), a popular satellite tracker, works too. Point it at RadioCTL's `rigctld` port, 4532, as a duplex radio with the uplink on SUB and the downlink on MAIN. Don't run both trackers at once, or they fight over the dial.
 
-{{< figure src="tnc-map.png" alt="The TNC page with Direwolf running and a Leaflet map of decoded APRS stations" href="tnc-map.png" target="_blank" nozoom=true >}}
+## Following a pass
 
-The TNC page runs the software modem, Direwolf, on the 1200-baud APRS profile. Starting it sets the radio in one move: 144.390 MHz, FM, simplex, MAIN transmitting while SUB keeps listening on whatever else I have it tuned to.
+A satellite moves so fast that its frequency shifts as it passes. The Tracking page shows the correction for each direction, with a countdown to the next pass.
 
-Below sits a live map of the APRS stations it decodes off the air, each with how long ago it was heard and how many packets it has sent. In the shot a handful of local stations are plotted around the Fraser Valley.
+{{< figure src="tracking.png" alt="The Tracking page with a Doppler preview table, world map ground track, antenna gauge, polar sky plot, and upcoming passes" caption="The International Space Station, 29 minutes before it rises. It will peak at 58 degrees." href="tracking.png" target="_blank" nozoom=true >}}
 
-It stays receive-only until I check "TNC may transmit", which is the guard rail I want on a transmitter driven by a web page. The audio feeding Direwolf is the lossless UDP path from [the web audio post](/blog/web-audio-direwolf/).
+In this shot the Space Station sends on 145.80000 MHz, and the radio will listen 3.345 kHz higher. The uplink moves down by almost the same amount.
 
-## Proof it left the building
+The map shows where the satellite is and the area that can see it. The amber gauge says where to point the antenna, and the round plot shows the path across the sky. While it tracks, I can still turn either dial and the other side follows. The [satellite post](/blog/web-satellite-tracking/) explains how.
 
-{{< figure src="aprs-fi.png" alt="aprs.fi showing the VA7RCV station near Langley BC with comment radioctl" href="aprs-fi.png" target="_blank" nozoom=true >}}
+## Packets on a map
 
-Decoding other people is one thing. Getting heard is the test. Here is aprs.fi, a public third-party site, showing the VA7RCV station that radio-ctl put on the air near Langley BC (grid CN89QC), comment "radioctl", path `[APZRCT via ARISS,qAR,VA7GFZ-1]`, timestamp 2026-11-22 19:17:20. That is independent confirmation that the audio radio-ctl keyed out the DATA socket in [post 7](/blog/radio-ctl-ptt-on-air/) made it onto the global APRS-IS network. A packet I generated in a browser reached a server I do not run, relayed by a station I have never met.
+TNC stands for terminal node controller, the modem that turns packets into audio tones and back. Here it's a program, [Direwolf](https://github.com/wb2osz/direwolf), and this page runs it.
 
-And a video of APRS running through radio-ctl:
+{{< figure src="tnc-map.png" alt="The TNC page with Direwolf running and a Leaflet map of decoded APRS stations" caption="Stations my radio heard around the Fraser Valley." href="tnc-map.png" target="_blank" nozoom=true >}}
+
+Starting it also sets up the radio for APRS, the system hams use to share positions and short messages: 144.390 MHz, FM, on MAIN. SUB stays free to listen to something else.
+
+The map shows each station it decodes, with how long ago it was heard and how many packets it sent. It only listens until I check "TNC may transmit", which is the guard rail I want on a transmitter driven by a web page.
+
+Here is APRS running through RadioCTL:
 
 {{< youtube UhKcDbK1C1k >}}
+
+## Another station heard my packet
+
+Decoding other people's packets proves that receiving works. The test for transmitting is whether somebody else hears me.
+
+{{< figure src="aprs-fi.png" alt="aprs.fi showing the VA7RCV station near Langley BC with comment radioctl" caption="VA7RCV is my callsign, and radioctl is the comment I sent with the packet." href="aprs-fi.png" target="_blank" nozoom=true >}}
+
+This is aprs.fi, a public site I have nothing to do with. It shows my station near Langley, BC, at 19:17:20 on November 22, with the path `[APZRCT via ARISS,qAR,VA7GFZ-1]`. The last part is the station that heard me and passed the packet to the internet.
+
+The packet started in a browser. It went through Direwolf, the sound card and the transmit circuit, then over the air. It ended on a server I don't run, relayed by someone I have never met.

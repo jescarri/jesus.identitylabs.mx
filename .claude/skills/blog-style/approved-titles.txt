@@ -1,0 +1,22 @@
+# Titles Jesus has approved, one per line. Add a line only after they say yes.
+Minikits 70 cm preamp: assembly, gain and weatherproofing
+benchctl: a Go CLI for Siglent bench instruments
+ESP32 deep sleep: GPIO configuration and measurements
+ComputeBoardHal: an ESP32 library for the compute board
+ESP32 invalid header 0xffffffff and the GPIO12 strapping pin
+A stackable ESP32 compute board for low-power projects
+Building a cheap and standalone ESP32 APRS Tracker: Five Years of Iteration
+Building a Cheap, Standalone ESP32 APRS Tracker
+Fixing deep sleep power usage on the ESP32 LoRa board
+go-joplin: MCP server, write permissions and semantic search
+go-joplin: a Joplin Web Clipper server in Go
+Low-power ESP32 LoRa board for soil moisture sensing
+Pull-ups, GPIO and deep sleep current on the LoRa node
+Open-Nipper: a WhatsApp AI agent that runs on local models
+Bench tests of the IC-910H PTT circuit
+Audio and PTT interface for the Icom IC-910H
+Hardware PTT support in RadioCTL for the Icom IC-910H
+The RadioCTL web console
+RadioCTL: web and rigctld control for the Icom IC-910H
+The Web Interface, Part 1: Ham Radio Audio over WebRTC
+The Web Interface, Part 2: Satellite Tracking with Doppler

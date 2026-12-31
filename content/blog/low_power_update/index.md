@@ -1,65 +1,81 @@
 ---
-title: "Update on the Low-Power LoRa Node"
+title: "Pull-ups, GPIO and deep sleep current on the LoRa node"
 date: 2025-08-13T23:00:00-07:00
 draft: false
 tags: ["LoRa", "low-power", "ESP32", "IoT", "power-optimization", "firmware"]
 categories: ["Projects"]
-summary: "Power draw dropped from 31 mA → 14.85 mA (active) and 703 µA → 28.2 µA (deep sleep) by raising most pull-ups to 100 kΩ and fixing GPIO states across sleep/wake."
+summary: "Larger pull-up resistors and disconnecting the radio's pins in firmware cut an ESP32 LoRa node's deep sleep current from 314 µA to 27 µA."
+keyDesign: "The firmware advice found the leak"
 ---
 
-Since **February 5 at 11:55 PM**, I’ve had **v1.0.0** of my custom hardware and firmware running in the field.
+My soil moisture sensors have been running since February 5, 2025, on v1.0.0 of my own board and firmware. They wake every four hours, send a reading over LoRa (a long-range, low-power radio), and go back to sleep. They've been steady so far.
 
-The nodes sample soil moisture every four hours and transmit the readings over LoRa. They’ve been steady so far.
+I wanted them to use less power. After changing some resistors and fixing how the firmware puts its pins to sleep, a node now averages 27.4 µA in deep sleep. The ones in the field take 314 µA, and it was 703 µA after [my first fix](/blog/fixing_deep_sleep/).
 
-{{< figure src="SENSOR_STATUS.png" alt="Grafana dashboard with node status" href="SENSOR_STATUS.png" target="_blank" nozoom=true >}}
+{{< figure src="SENSOR_STATUS.png" alt="Grafana dashboard for one node from February to August 2025: soil moisture, battery voltage falling from about 4.2 V to 3.6 V, battery percentage and run time" caption="Six months of one node. The moisture jumps when the plant gets watered." href="SENSOR_STATUS.png" target="_blank" nozoom=true >}}
 
-{{< figure src="home_assistant_panel.png" alt="Home Assistant Pannel" href="home_assistant_panel.png" target="_blank" nozoom=true >}}
+{{< figure src="home_assistant_panel.png" alt="Home Assistant panel with water level gauges for three plants, and the battery level, voltage, run time and sleep time of each node" caption="The same data in Home Assistant, for three nodes." href="home_assistant_panel.png" target="_blank" nozoom=true >}}
 
-I’ve been looking for more power savings, After reviewing my design notes, I tried an experiment:
+## I asked ChatGPT to review my design
 
-I shared the schematic and firmware with ChatGPT (o3) to see what it would suggest. The feedback fell into two buckets: hardware and firmware.
+The board and the firmware are mine. For this round, I shared the [schematic](https://github.com/jescarri/lora-node/blob/main/esp32-board/esp32-board.kicad_sch) and the code with ChatGPT (o3) to see what it would suggest. I made the changes and measured the results.
 
-## Hardware
+## The hardware advice didn't fit the board
 
-The initial hardware suggestions weren’t usable. They proposed swapping the regulator for a same-family LDO at an **incompatible output voltage**, and adding **termination resistors or buffers** on the SPI lines to the LoRa radio. Those changes would have required a substantial board redesign.
+The first suggestions weren't usable. ChatGPT proposed two changes:
 
-However, the exercise did prompt a simple test on my side: I changed **all pull-up resistors (except I²C)** from **10 kΩ to 100 kΩ**. That step reduced static current noticeably. Even so, the node still drew **tens of mA in active mode** and **hundreds of µA in deep sleep**.
+- Swap the voltage regulator for another from the same family. That one had an incompatible output voltage.
+- Add termination resistors or buffers to the lines between the ESP32 and the radio. That would have required a substantial redesign of the board.
 
-## Firmware
+The exercise did prompt a simple test on my side. A pull-up is a resistor that holds a signal high when nothing else is driving it. Whenever something pulls that signal low, current flows through the resistor and is wasted.
 
-On a second pass, the analysis was more helpful. It pointed to **leakage through SPI-connected GPIOs** and recommended tightening the deep-sleep and startup sequences. I updated the firmware to:
+I changed all the pull-ups from 10 kΩ to 100 kΩ, except the ones on the I²C bus. Ten times the resistance means a tenth of the wasted current. The static current dropped noticeably. Even so, the node still drew tens of milliamperes awake and hundreds of microamperes in deep sleep.
 
-- **Keep the V_AUX LDO enabled during deep sleep.** (This was already in place.)
-- **Set all GPIOs connected to radios/sensors to high-impedance** (inputs, no pulls) **before entering deep sleep.**
-- **Restore GPIO direction, pull state, and peripheral configuration on wake.**
+## The firmware advice found the leak
 
-You can see the [pull request here](https://github.com/jescarri/lora-node/pull/7)
+On a second pass, the analysis was more helpful. It pointed to current leaking through the GPIOs (the ESP32's general-purpose pins) that connect to the radio.
 
-## Results
+The radio and the sensors have their own [power rail, V_AUX](/blog/fixing_deep_sleep/aux-rail-schematic.png), which is off during sleep. If an ESP32 pin still pushes current into a chip with no power, that current is wasted.
 
-With the pull-up changes and the revised sleep/wake handling:
+I changed the firmware to do this:
 
-- **Active (TX/RX):** from **31 mA** → **14.85 mA**
-- **Deep sleep:** from **703 µA** → **28.2 µA**
+1. Before sleep, set every pin that goes to the radio or a sensor to high impedance. That makes it an input with no pull resistors, so it's electrically disconnected.
+2. Keep V_AUX off during deep sleep. This was already in place.
+3. On wake, restore each pin's direction, pull resistor and function.
 
-## Before the changes
+The changes are in [this pull request](https://github.com/jescarri/lora-node/pull/7).
 
-{{< figure src="ACTIVE_MODE_BEFORE_CHANGES.png" alt="Current consumption: active mode before changes" href="ACTIVE_MODE_BEFORE_CHANGES.png" target="_blank" nozoom=true >}}
+## The measurements
 
-{{< figure src="SLEEP_MODE_BEFORE_CHANGES.png" alt="Current consumption: sleep mode before changes" href="SLEEP_MODE_BEFORE_CHANGES.png" target="_blank" nozoom=true >}}
+All of these are averages from a Nordic Power Profiler Kit II:
 
-## After the changes
+| | After the first fix | v1.0.0, in the field | Now |
+|---|---|---|---|
+| Awake | 31.06 mA | 14.85 mA | Not measured again |
+| Deep sleep | 703.80 µA | 313.98 µA | 27.44 µA |
 
-{{< figure src="ACTIVE_MODE_AFTER_CHANGES.png" alt="Current consumption: active mode after changes" href="ACTIVE_MODE_AFTER_CHANGES.png" target="_blank" nozoom=true >}}
+The awake current had already halved in v1.0.0, which runs the processor at a lower clock speed. Its traces are [in the repo](https://github.com/jescarri/lora-node/tree/main/power-profile/v1.0.0). This round was about sleep.
 
-{{< figure src="SLEEP_MODE_AFTER_CHANGES.jpg" alt="Current consumption: sleep mode after changes" href="SLEEP_MODE_AFTER_CHANGES.jpg" target="_blank" nozoom=true >}}
+### Awake
 
-That’s a large reduction, especially in deep sleep.
+{{< figure src="ACTIVE_MODE_BEFORE_CHANGES.png" alt="Power profiler trace of one wake cycle after the first fix, averaging 31.06 mA with a 304.58 mA peak" caption="After the first fix: 31.06 mA on average." href="ACTIVE_MODE_BEFORE_CHANGES.png" target="_blank" nozoom=true >}}
 
-Using an [IoT battery-life calculator](https://www.of-things.de/battery-life-calculator.php) with the current duty cycle, the **estimated** lifetime is about **2,970 days (~8.1 years)**. This is a model-based estimate; real-world life will depend on temperature, battery aging, and radio conditions.
+{{< figure src="ACTIVE_MODE_AFTER_CHANGES.png" alt="Power profiler trace of one wake cycle on v1.0.0, averaging 14.85 mA with a 254.46 mA peak" caption="v1.0.0: 14.85 mA on average. The long flat part is much lower." href="ACTIVE_MODE_AFTER_CHANGES.png" target="_blank" nozoom=true >}}
 
-{{< figure src="IOT_BATTERY_LIFE.png" alt="Battery life calculator result" href="IOT_BATTERY_LIFE.png" target="_blank" nozoom=true >}}
+### Deep sleep
 
-## What’s next
+{{< figure src="SLEEP_MODE_BEFORE_CHANGES.png" alt="Power profiler trace of deep sleep after the first fix, averaging 703.80 µA" caption="After the first fix: 703.80 µA on average." href="SLEEP_MODE_BEFORE_CHANGES.png" target="_blank" nozoom=true >}}
 
-I’m letting the deployed **v1.0.0** sensors run their batteries down before I touch them. After that, I’ll swap the pull-ups on those units and update them to the latest firmware, which includes the low-power fixes and **remote firmware update** support. I’ll write a follow-up post detailing the remote update process once that rollout is complete.
+{{< figure src="SLEEP_MODE_AFTER_CHANGES.jpg" alt="Power profiler trace of deep sleep after the changes, averaging 27.44 µA with a 28.22 µA peak" caption="Now: 27.44 µA on average, and never above 28.22 µA in this trace." href="SLEEP_MODE_AFTER_CHANGES.jpg" target="_blank" nozoom=true >}}
+
+## The estimated battery life is seven to eight years
+
+An [IoT battery life calculator](https://www.of-things.de/battery-life-calculator.php) estimates about 2,970 days, or 8.1 years, on a 2,600 mAh battery:
+
+{{< figure src="IOT_BATTERY_LIFE.png" alt="Battery life calculator result: 2,970 days, with 6 seconds awake at 14.85 mA, 14,400 seconds asleep at 23 µA and a 2,600 mAh battery" href="IOT_BATTERY_LIFE.png" target="_blank" nozoom=true >}}
+
+I entered 23 µA for sleep. With the 27.44 µA from the trace, the same formula gives about 7 years. Temperature, battery aging and radio conditions will change the number too, so treat it as an estimate.
+
+## What's next
+
+I'm letting the v1.0.0 sensors run their batteries down before I touch them. After that, I'll swap their pull-ups and install the latest firmware. It includes these fixes and remote firmware updates, which will get their own post once all the nodes are running it.
