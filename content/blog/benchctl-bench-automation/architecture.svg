@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 470" font-family="system-ui, sans-serif" role="img">
+<title>benchctl architecture</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="#64748b"/></marker></defs>
+<rect x="1" y="1" width="858" height="468" rx="12" fill="#f8fafc" stroke="#e2e8f0"/>
+<g fill="#fff" stroke="#4f6fd8" stroke-width="2">
+<rect x="230" y="24" width="400" height="56" rx="8"/>
+<rect x="230" y="116" width="400" height="66" rx="8" fill="#eaf0ff"/>
+<rect x="60" y="226" width="740" height="56" rx="8" stroke-dasharray="7 5"/>
+<rect x="60" y="330" width="170" height="62" rx="8"/><rect x="250" y="330" width="170" height="62" rx="8"/><rect x="440" y="330" width="170" height="62" rx="8"/>
+<rect x="630" y="330" width="170" height="62" rx="8" fill="#e9f9ef" stroke="#2f9e5b"/></g>
+<g stroke="#64748b" stroke-width="2" marker-end="url(#a)">
+<path d="M430 80V114"/><path d="M430 182V224"/><path d="M145 330V284"/><path d="M335 330V284"/><path d="M525 330V284"/><path d="M715 330V284"/></g>
+<g text-anchor="middle" fill="#0f172a" font-size="17" font-weight="600">
+<text x="430" y="48">Commands and test plans</text><text x="430" y="144">Measure, compare, pass or fail</text><text x="430" y="250">Interfaces: Scope, Generator, DMM, Transport</text>
+<text x="145" y="356">Scope driver</text><text x="335" y="356">Generator driver</text><text x="525" y="356">Multimeter driver</text><text x="715" y="356">Fake instruments</text></g>
+<g text-anchor="middle" fill="#475569" font-size="14">
+<text x="430" y="68">benchctl on the command line</text><text x="430" y="166">knows nothing about models or networks</text><text x="430" y="271">what an instrument can do, not how</text>
+<text x="145" y="378">SDS1104X-E</text><text x="335" y="378">SDG1032X</text><text x="525" y="378">SDM3045X</text><text x="715" y="378">in memory</text>
+<text x="335" y="432">The real bench, over the network</text><text x="715" y="432">Tests, on any computer</text></g>
+<g stroke="#94a3b8" stroke-width="2" fill="none"><path d="M60 402v8h550v-8"/><path d="M630 402v8h170v-8"/></g>
+</svg>

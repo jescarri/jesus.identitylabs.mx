@@ -1,106 +1,109 @@
 +++
 date = '2026-11-17T09:00:00-07:00'
 draft = false
-title = 'Validating the PTT Circuit on the Bench'
+title = "Bench tests of the IC-910H PTT circuit"
 tags = ["ptt", "oscilloscope", "siglent", "benchctl", "ic-910", "hardware", "ham-radio", "bench-validation"]
 categories = ["Radio Projects"]
 series = ["The RadioCTL Project"]
-summary = "I put the IC-910 PTT keying gate on the bench, drove it with benchctl, and watched it fail the glitch test. One capacitor swap later it passed."
+summary = "Bench tests of a two-transistor PTT gate for an Icom IC-910H: a 1 ms glitch keyed the first build, and going from 1 µF to 4.7 µF fixed it."
+keyDesign = "I tested it with the radio disconnected"
 +++
 
-{{< figure src="featured.png" alt="PTT gate bench validation, scope traces" href="featured.png" target="_blank" nozoom=true >}}
+A glitch of 1 ms on a serial line was enough to switch on my radio's transmit circuit. The schematic looked safe, but the bench test failed. Changing one capacitor fixed it.
 
-This is the last of the RadioCTL hardware posts, and the one I most wanted to write. Two posts ago I [designed the PTT keying gate](/blog/ptt-hardware-interface/): a two-transistor `RTS ∧ ¬DTR` logic gate that grounds the IC-910's DATA-socket PTT line only when the serial port is in exactly one state, and never on a port open, a boot, a crash or an unplug. Last post I built [benchctl](/blog/benchctl-bench-automation/), a small tool that drives my Siglent bench over SCPI so I can script the function generator and scope instead of twisting knobs.
+This is the circuit from [the PTT post](/blog/ptt-hardware-interface/). PTT (push-to-talk) is what switches a radio from receiving to transmitting.
 
-Now I get to point the tool at the circuit and find out whether the design survives contact with a real oscilloscope. Spoiler: it did not, on the first try. That is the good part.
+Two transistors ([schematic](gate-schematic.png)) connect my Icom IC-910H's PTT pin to ground, and that makes it transmit. Hams call this keying the radio. The transistors must do it only when two lines of a USB serial cable, RTS and DTR, are in one exact state.
 
-## The test bench
+{{< figure src="glitch.png" alt="Plot of the glitch test: RTS drops to 0 V for 1 ms while the PTT line stays near 5 V" caption="After the fix. RTS (red) drops for 1 ms, and the transmit line (purple) stays near 5 V." href="glitch.png" target="_blank" nozoom=true >}}
 
-I wanted to watch the gate make its decision. The setup is four channels of scope, one function generator driving the two inputs, and a multimeter to sanity-check the supply rails:
+This is the sixth post about RadioCTL, my browser-based controller for the IC-910H. The first one explains [how I built it with Claude Code](/blog/radioctl-core/#how-i-worked-with-claude-code).
 
-| Role | Model | Use |
-|---|---|---|
-| Function gen | SDG1032X | CH1 drives RTS, CH2 drives DTR (0-5 V) |
-| Oscilloscope | SDS1104X-E | C1=RTS, C2=DTR, C3=Q4 base, C4=PTTP |
-| Multimeter | SDM3045X | 5 V pull-up rail sanity check |
-| Bench PSU | external | +5 V through 10 kΩ to PTTP (stands in for the radio's pin-3 pull-up) |
+## I tested it with the radio disconnected
 
-The radio is not in the loop at all. Shorting the IC-910's PTT pin to ground keys the transmitter, so for bench work I replace the radio with a 10 kΩ pull-up to 5 V. When the gate "keys," it pulls that node down to ground; when it does not, the node sits near 5 V. That node is PTTP, and it is what channel 4 watches.
+Pulling the PTT pin to ground makes the radio transmit, so the radio wasn't connected at all. A 10 kΩ resistor to 5 V took its place. If the circuit keys, that point drops to 0 V. If not, it stays near 5 V.
 
-One caveat about the channels. C4 (PTTP) is the trustworthy one: a clean 0-5 V swing I can read pass/fail from directly. C3 (the Q4 base, at 200 mV/div) drifted its vertical offset between runs, so I read it only for shape, never for an absolute number. Every pass or fail call below comes from C4.
+[benchctl](/blog/benchctl-bench-automation/), my command-line tool for the bench, drove everything:
 
-Before any of the real tests, `benchctl wiring verify` confirmed continuity between the generator and the scope and measured the 5 V rail at 4.998 V. It also flagged the expected ~147 kΩ cross-coupling between the RTS and DTR channels (the R9∥R10 bridge in the circuit), which is harmless as long as both inputs are actively driven, which they always are here.
+| Instrument | Job |
+|---|---|
+| SDG1032X function generator | Plays the part of RTS and DTR, 0 to 5 V |
+| SDS1104X-E oscilloscope | Watches RTS, DTR, the output transistor's base, and the PTT line (PTTP) |
+| SDM3045X multimeter | Checks the 5 V supply |
+| Bench power supply | Feeds the 10 kΩ resistor |
 
-## Test A: does it key only when it should?
+The test plans and raw captures are [in the repo](https://github.com/jescarri/radio-ctl/tree/master/docs/hardware/ptt-bench). Before the first test, `benchctl wiring verify` checked the cables and read the supply at 4.998 V.
 
-First the static truth table. I drove each of the four input corners as plain DC and read PTTP. The gate is supposed to key in exactly one of them.
+Every pass or fail below comes from the PTT line, which swings cleanly from 0 to 5 V. The trace for the transistor's base drifted up and down between runs. I read it for its shape within one capture, never as an absolute number.
 
-| RTS | DTR | PTTP | Keyed |
+## It keys in one state out of four
+
+The first test holds RTS and DTR steady in each combination:
+
+| RTS | DTR | PTT line | Transmits? |
 |---|---|---|---|
-| 5 V | 5 V | 4.98 V | no |
-| 5 V | 0 V | 4.98 V | no |
-| 0 V | 0 V | 4.98 V | no |
-| 0 V | 5 V | 0.008 V | YES |
+| 5 V | 5 V | 4.98 V | No |
+| 5 V | 0 V | 4.98 V | No |
+| 0 V | 0 V | 4.98 V | No |
+| 0 V | 5 V | 0.008 V | **Yes** |
 
-That table is the whole safety argument. The radio keys only when RTS is low and DTR is high, the state RadioCTL asserts to transmit. Every other combination, including the "both asserted" state any program produces just by opening the port, leaves PTTP at 4.98 V. Pass, and it stayed a pass through everything below, because it is DC behaviour and nothing I changed later touched it.
+The last row is the state RadioCTL sets on purpose. The third is what most programs cause just by opening the serial port, and the radio stays quiet. Both builds of the circuit passed this test.
 
-## Test B: how fast does it turn on?
+## It switches on in about a millisecond
 
-Static correctness is necessary but boring. The interesting behaviour is in the transients, which is exactly why I wanted a scripted scope. For turn-on I had RTS fall while DTR was held high, and measured how long PTTP took to follow.
+Next, RTS drops while DTR stays high, and the scope measures how long the PTT line takes to follow.
 
-{{< figure src="turnon.png" alt="Turn-on delay" href="turnon.png" target="_blank" nozoom=true >}}
+{{< figure src="turnon.png" alt="Plot of the turn-on test: RTS drops at 0 ms and the PTT line falls from 5 V to 0 V just over a millisecond later" caption="RTS (red) drops at 0 ms. The PTT line (purple) crosses 2.5 V at 1.1 ms." href="turnon.png" target="_blank" nozoom=true >}}
 
-RTS falls, and 1.1 ms later PTTP drops to ground. For keying a transmitter, a millisecond is nothing. Remember that number, though. It comes back.
+The delay is 1.1 ms. For a transmitter that's nothing.
 
-## Test C: the glitch
+## A 1 ms glitch keyed it
 
-This is the test the gate exists for. A serial line can glitch. A brief, unintended RTS-low blip must not key a 100 W transmitter onto a shared channel. So I generated a single 1 ms RTS-low pulse with DTR held high and watched whether PTTP so much as flinched.
+A serial line can glitch, and a glitch must not key a 100 W transmitter on a shared channel. That is the job of C2, a capacitor on the base of the output transistor (Q4). It has to charge before Q4 turns on, so a short pulse should end before anything happens.
 
-On my first build it flinched all the way to the floor.
+{{< figure src="gate-schematic.png" alt="Schematic of the PTT gate with four parts marked: resistor R11 feeds the base of transistor Q4, and resistor R12 and capacitor C2 connect that base to ground" caption="The gate, with the parts this post talks about marked. R11 charges C2, R12 empties it, and Q4 connects PTTP, the radio's PTT pin, to ground." href="gate-schematic.png" target="_blank" nozoom=true >}}
 
-The debounce capacitor on the transistor base, C2, was 1 µF. With that value, the 1 ms glitch drove the base past threshold and PTTP collapsed to 0 V. The gate keyed the radio on a 1 ms glitch. That is a fail, and it is the exact failure the capacitor was supposed to prevent. Had I trusted the schematic and skipped the bench, this bug would have shown up on the air as a phantom transmission.
+I sent a 1 ms pulse on RTS. The PTT line dropped all the way to 0 V. With C2 at 1 µF, the pulse charged the capacitor far enough to turn Q4 on. Had I trusted the schematic, this bug would have shown up on the air.
 
-To make the base move less during that fixed 1 ms window, I bumped C2 to 4.7 µF and re-ran the same pulse.
+I changed C2 to 4.7 µF and sent the same pulse:
 
-{{< figure src="glitch.png" alt="1 ms glitch rejected: PTTP stays high" href="glitch.png" target="_blank" nozoom=true >}}
+{{< figure src="scope-glitch.png" alt="Raw scope capture of the 1 ms glitch rejection test" caption="The same test on the scope. RTS (yellow) drops for 1 ms. The base (blue) barely rises, and the PTT line (green) doesn't move." href="scope-glitch.png" target="_blank" nozoom=true >}}
 
-{{< figure src="scope-glitch.png" alt="Raw scope capture of the 1 ms glitch rejection test" href="scope-glitch.png" target="_blank" nozoom=true >}}
+The PTT line holds at 4.90 V. The base rises only about 0.1 V, well short of turning Q4 on. A bigger capacitor charges more slowly, so 1 ms isn't enough.
 
-Now the glitch is rejected. PTTP (C4) holds flat at 4.90 V with no visible dip, and the Q4 base only bumps about 0.1 V, well short of where it would start turning the output transistor on. The radio does not key. Same stimulus, same topology, one bigger capacitor, opposite outcome.
+## The bigger capacitor makes release slower
 
-## Test D: the release tail
+The last test goes the other way: RTS returns to high, and the scope measures how long the circuit takes to let go.
 
-The last test is the release, the TX tail: when I let RTS go back high, how long does the radio stay keyed before it lets go? PTTP returns high in 9.1 ms, up from 2.1 ms on the 1 µF build. A 9 ms tail at the end of a transmission is negligible for PTT, so that is fine on its own.
+{{< figure src="tail.png" alt="Plot of the release test: RTS goes high at 0 ms and the PTT line curves up slowly, crossing 2.5 V at 9.1 ms" caption="RTS (red) goes high at 0 ms. The PTT line (purple) crosses 2.5 V at 9.1 ms." href="tail.png" target="_blank" nozoom=true >}}
 
-{{< figure src="tail.png" alt="Release tail: PTTP returns high in 9.1 ms" href="tail.png" target="_blank" nozoom=true >}}
+It takes 9.1 ms, up from 2.1 ms with the smaller capacitor. At the end of a transmission, nobody will notice.
 
-The tail is also my favourite detail from the whole exercise. Here is how the timing numbers scaled when I went from 1 µF to 4.7 µF, a 4.7× change in capacitance:
+Here are both builds side by side:
 
-| Test | 1 µF | 4.7 µF | ratio |
+| Test | 1 µF | 4.7 µF | Ratio |
 |---|---|---|---|
-| A truth table | PASS | PASS | n/a |
-| B turn-on | 0.84 ms | 1.1 ms | ~1.3× |
-| C 1 ms glitch | FAIL | PASS | n/a |
-| D release tail | 2.1 ms | 9.1 ms | ~4.4× |
+| Four steady states | Pass | Pass | |
+| Turn-on | 0.84 ms | 1.1 ms | About 1.3× |
+| 1 ms glitch | **Fail** | **Pass** | |
+| Release | 2.1 ms | 9.1 ms | About 4.4× |
 
-If turn-on were a simple R·C affair, it should have scaled with the capacitor like the tail did, roughly 4.4×. It barely moved.
+The release grew by almost the same factor as the capacitor, which is 4.7 times bigger. During release, [C2 empties through one resistor, R12](gate-schematic.png), so its time follows the capacitor's value. That also confirms the part I soldered in really is about 4.7 µF, a check I trust more than the number printed on it.
 
-The reason is that turn-on is not set by R2·C2; it is limited by the current the driving transistor can push into the base node. That current is roughly fixed, so a bigger cap takes only a little longer to charge. The release, by contrast, is a passive discharge through R3, so it scales straight with C2, and the ~4.4× it grew is almost exactly the capacitor ratio.
+## Why turn-on barely changed
 
-That is more than a reassuring pass: it independently confirms that the part I soldered in is about 4.7 µF, which is the kind of cross-check I trust more than reading the number off the capacitor's body.
+Turn-on should have grown by the same factor, and it didn't. The answer is in the [turn-on plot](turnon.png). The base (green) doesn't start at zero. It starts at about 0.5 V, most of the way to the 0.7 V where it ends up.
 
-It also explains why Test C works at all. The glitch is rejected not because turn-on got slower (it barely did) but because the larger capacitor shrinks how far the base voltage swings during that fixed 1 ms window.
+The test repeats ten times a second, which leaves 50 ms between pulses. [C2 needs much longer than that to empty through R12](gate-schematic.png), so each pulse starts with it still partly charged.
+
+With 1 µF, the base had fallen to about 0.2 V. With 4.7 µF it had less distance to cover, which hid most of the slower charging.
+
+So 1.1 ms is the turn-on time for repeated pulses. From a fully discharged start it will be longer, and this test didn't measure that.
 
 ## How much margin there is
 
-The gate keys only in the intended state and now rejects a 1 ms glitch.
+By these numbers, the circuit turns on after 1.1 ms and ignores a 1 ms glitch, which leaves about 10%. The glitch test repeats too, so its base also starts partly charged. A single glitch should have more room than that.
 
-The margin is not huge. The rejection threshold sits right around the turn-on time, ~1.1 ms, and the glitch I tested is 1 ms. So the 1 ms glitch passes with only about 10% margin. That is comfortable if my worst-case glitch is firmly at or under a millisecond, and thin if glitches can run longer.
+It's enough while glitches stay at or under a millisecond, and thin if they can run longer. If I ever need more, the part to change is [R11, the resistor that feeds the base](gate-schematic.png). A larger R11 slows the charging without making the release slower, at the cost of a little less drive for Q4. Then I'd test it again.
 
-More capacitance is a poor lever for buying margin here, precisely because of Test D's lesson: turn-on is current-limited, so piling on C2 lengthens the tail far faster than it moves the threshold.
-
-If I ever need solid multi-millisecond margin, the right knob is R2: raise it to slow the base charge current directly, accept slightly less drive on the output transistor, and re-test.
-
-For now, with the serial glitches this cable produces, 4.7 µF is the fitted value and the gate is good.
-
-The [next post]({{< relref "radio-ctl-ptt-on-air" >}}) wires the gate into radio-ctl, checks that the CI-V read-back follows every key and unkey, and sends the first APRS packet that carries audio.
+For now, C2 stays at 4.7 µF. The [next post](/blog/radio-ctl-ptt-on-air/) connects the circuit to RadioCTL and sends the first packet that carries audio.

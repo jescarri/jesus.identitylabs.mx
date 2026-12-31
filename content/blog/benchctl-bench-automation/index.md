@@ -1,102 +1,107 @@
 +++
 date = '2026-11-18T09:00:00-07:00'
 draft = false
-title = 'benchctl: A CLI to Automate My Bench Equipment'
+title = "benchctl: a Go CLI for Siglent bench instruments"
 tags = ['go', 'scpi', 'vxi-11', 'test-automation', 'cli', 'electronics', 'hexagonal-architecture']
 categories = ['electronics', 'software']
 series = ["The RadioCTL Project"]
-summary = 'A Go CLI that drives my Siglent scope, function generator and multimeter over the network, so bench measurements become scriptable, repeatable and safe.'
+summary = "A Go CLI that drives a Siglent bench over the network. Each instrument is a driver behind an interface, so most tests run in CI with no hardware."
+keyDesign = "Every instrument sits behind an interface"
 +++
 
-The RadioCTL hardware kept sending me back to the bench. Every time I touched the PTT circuit or the squelch buffer, I ended up poking at the same instruments: inject a tone or a logic level with the function generator, read the voltages off the scope, use the multimeter only to confirm a rail was energized, write the numbers down, change one thing, do it all again. It worked, but it was slow, and worse, it was not repeatable. "350 mV RMS, roughly" is not a measurement I can diff against last week.
+Testing hardware is repetitive. Every time I changed the transmit circuit for my radio project, I went back to the same three instruments. I set a signal, read the scope, wrote the numbers down, changed one thing and did it all again. "350 mV RMS, roughly" is not a measurement I can compare with last week's.
 
-So I built a tool for it. benchctl is a command-line program that drives my bench instruments over the network. A measurement becomes a command, and a validation run becomes a file I can commit.
+So I built [benchctl](https://github.com/jescarri/benchctl), a command-line program that drives my bench instruments over the network. I can take a measurement with one command. I can also write a whole test as a file, with pass or fail limits, and keep it in git next to the hardware docs.
 
-## What it is
+I can test benchctl without any instruments plugged in. Each instrument sits behind a Go interface, so the tests use fake instruments. To support a new model, I write one new driver.
 
-benchctl is a single static Go binary that speaks SCPI to three Siglent instruments: an SDS1104X-E oscilloscope, an SDG1032X function generator and an SDM3045X multimeter.
+{{< figure src="scope-crash-release.png" alt="Oscilloscope screen saved over the network, with the green transmit line curving up from about 0.4 V toward 5 V after the program holding it was killed" caption="A scope screen saved during a scripted test. The green trace is my transmit circuit letting go after its program was killed." href="scope-crash-release.png" target="_blank" nozoom=true >}}
 
-It talks to them over VXI-11 (ONC-RPC over TCP), the standard LAN instrument protocol. Output is JSON on stdout by default, with `--human` for tables, and diagnostics go to stderr. Exit codes are meaningful: `0` ok, `1` SCPI error, `2` usage, `3` unreachable, `4` verification failed. That last one matters, because it means a failed assertion in a plan fails the process, which means CI can gate on it.
+This is the fifth post in the RadioCTL series, about controlling an Icom IC-910H radio from a browser. The first post explains [how I built RadioCTL with Claude Code](/blog/radioctl-core/#how-i-worked-with-claude-code).
 
-The whole point is that an agent, a script, or a `make` target can drive the bench the same way every time, and I can read the result mechanically instead of squinting at a screen.
+## Every instrument sits behind an interface
 
-## Why I built it
+benchctl is built as a hexagonal architecture, also called ports and adapters. The code that takes measurements and checks them calls Go interfaces. Each interface has a driver for the real instrument and a fake one for the tests.
 
-Three reasons, in order of how much they annoyed me.
+{{< figure src="architecture.svg" alt="benchctl architecture: commands call the measuring logic, which uses interfaces, and four interchangeable parts implement them: scope, generator and multimeter drivers, and fake instruments" caption="The real drivers and the fake instruments implement the same interfaces." href="architecture.svg" target="_blank" nozoom=true >}}
 
-Repeatability came first. The RadioCTL validation work needed the same stimulus applied the same way, run after run, so that "the squelch buffer still clips at X" was a claim I could re-run rather than remember.
+This is part of the interface for a function generator. It lists what a generator can do. The Siglent commands are in the driver, and the network code is in a separate layer:
 
-Then scriptability. Front-panel knobs do not go in git. A command does. Once the bench is a CLI, a validation procedure is just a file next to the hardware docs.
-
-And network control. My instruments sit on a bench subnet. I wanted to drive them from my laptop, from a container, or from an agent, without being in the room. VXI-11 gives me that over plain TCP.
-
-## The architecture
-
-I built benchctl the way I build most things now: hexagonal-ish, so the interesting logic never imports a socket. The layers are visible right in the package layout:
-
-```
-cmd/benchctl/            CLI adapter (urfave/cli/v3), JSON/human output
-internal/bench/domain/   pure types: units, measurements, inventory, error kinds
-internal/bench/port/     interfaces: Transport, SCPI, Scope, Generator, DMM, ...
-internal/bench/app/      use cases: discover, status, measure, capture, wiring, apply, safe
-internal/bench/adapter/
-  transport/vxi11/       ONC-RPC/XDR VXI-11 client (core + abort channels)
-  transport/raw/         TCP 5025 with block/BMP framing
-  scpi/                  session, error checkers, IEEE 488.2 blocks, file lock, trace
-  siglent/               driver registry + sds1000xe, sdg1000x, sdm3000x
+```go
+type Generator interface {
+	Instrument
+	SetWave(ctx context.Context, ch int, w domain.WaveSpec) error
+	Output(ctx context.Context, ch int, on bool) error
+	// ...
+}
 ```
 
-- The domain holds pure types: units, waveforms, measurements, the bench inventory, error kinds. No I/O.
-- The port package is just interfaces, the contract the application depends on. `Transport` moves bytes, `SCPI` is the error-checked command layer, and the role interfaces are `Scope`, `Generator`, `DMM`, `Screenshotter` and `Outputs`.
-- The app layer implements the use cases (discover, status, measure, apply, safe) against those interfaces and nothing else.
+I build most things this way now. In benchctl it has three benefits:
 
-Everything that touches the real world is an adapter. The VXI-11 transport is a hand-rolled ONC-RPC/XDR client with its own core and abort channels. There is a raw TCP 5025 transport as a last resort, because the SDS1000X-E leaks one raw session per connection, so VXI-11 is the default and raw is opt-in with `--transport raw`.
+- **Tests don't need the bench.** Fake instruments take the place of the real ones. The logic is tested in CI (on a server, at every change) with nothing plugged in. The tests that drive real outputs are behind a build tag and only run when I ask.
+- **A new instrument is one new driver.** benchctl asks each box for its model and picks the driver that matches. The measuring logic stays as it is.
+- **An unknown model still works.** Without a driver, I can still send it commands with `raw` and `script`, and benchctl still checks for errors.
 
-The per-instrument drivers live under `siglent/`, and a small registry picks one from the `*IDN?` model string: `SDS...` is a scope, `SDG...` a generator, `SDM...` a multimeter. An unrecognized model still opens as a generic instrument with SCPI-1999 error checking, so `raw` and `script` always work even on hardware I have not written a driver for yet.
+The network is behind an interface too. That mattered when my scope turned out to have a problem with one of the two protocols it speaks, as you can see [further down](#it-reads-back-every-setting).
 
-The payoff of all this: the entire app layer is tested against a fake transport, so the measurement and assertion logic runs in CI with no hardware attached. Hardware tests live behind a build tag and only run when I want to drive outputs into the scope.
+## It supports three Siglent instruments
 
-## The features that earn their keep
+benchctl is one Go binary with nothing else to install. It speaks SCPI, the plain-text command language most lab instruments understand, to three Siglent models:
 
-### Discover and ping
+| Instrument | Model |
+|---|---|
+| Oscilloscope | SDS1104X-E |
+| Function generator | SDG1032X |
+| Multimeter | SDM3045X |
 
-First contact is a subnet scan that pins instruments by serial number into an inventory file at `~/.config/benchctl/bench.json`:
+Results come out as JSON, so scripts can read them, and `--human` prints tables. The exit code tells a script how it went:
+
+| Exit code | Meaning |
+|---|---|
+| `0` | OK |
+| `1` | The instrument reported an error |
+| `2` | Wrong usage |
+| `3` | Instrument unreachable |
+| `4` | A check failed |
+
+Code `4` matters most. A failed measurement fails the command, so a script or a `make` target stops there.
+
+## It finds instruments by serial number
+
+The first step is to scan the network:
 
 ```sh
 benchctl discover --subnet 192.168.2.0/24 --save
-benchctl --human ping    # reach, serial, *IDN? round trip
-benchctl --human status
+benchctl --human ping
 ```
 
-Because instruments are pinned by serial, DHCP can hand out a new address and benchctl still knows which box is the scope.
+`discover` saves each instrument with its serial number. If the router hands out a new address tomorrow, benchctl still knows which box is the scope.
 
-### Human-in-the-loop wiring verify
-
-This is my favorite, because it catches the mistake I make most: a cable in the wrong jack. benchctl cannot plug in a BNC for me, but it can tell me what to plug and then check electrically that I did it right:
-
-```sh
-benchctl wiring show   [--plan plan.yaml]   # instructions for the human
-benchctl wiring verify [--plan plan.yaml]   # electrical check, outputs left OFF
-```
-
-The verify step names swaps, catches a 50 Ω/HiZ mismatch, a 10X probe switch in the wrong position, or a bad contact, and leaves every output off when it is done.
-
-### Direct instrument control
-
-Each instrument has first-class subcommands. Note that outputs are never enabled implicitly; you turn them on yourself:
+After that, each instrument has its own commands:
 
 ```sh
 benchctl fg set 1 --wave sine --freq 1k --amp 1Vpp --offset 0 --load hiz
 benchctl fg output 1 on
-benchctl scope setup 1 --vdiv 200m --coupling dc --probe 1x --on
-benchctl scope trigger --source C1 --mode auto --level 0
 benchctl scope measure 1 ampl rms pkpk freq
 benchctl dmm config vdc && benchctl dmm read --samples 5
 ```
 
-### Declarative plans with assertions
+Setting up the generator doesn't turn it on. That takes the second line, so a signal never starts by surprise.
 
-This is where benchctl stops being a remote control and becomes a test runner. A plan is a YAML file: the wiring it needs, the steps to run, and what each step should read. Here is the smoke test that ships with the repo. It runs generator CH1 into scope C1, plus an external 5 V on the multimeter:
+## It checks my wiring
+
+A cable in the wrong jack is the mistake I make most. benchctl can't plug in a cable, but it can tell me where each one goes and then check the result:
+
+```sh
+benchctl wiring show --plan plan.yaml
+benchctl wiring verify --plan plan.yaml
+```
+
+`verify` sends a different test signal down each generator cable and looks for it on the scope. It names swapped cables, a bad contact, a probe with its 10X switch in the wrong position, or a mismatched load setting. All outputs are off when it finishes.
+
+## Each test is a YAML file
+
+A plan is a YAML file with the wiring, the steps, and what each step should read. This is a shortened version of the example in the repo. It sends a sine wave from the generator to the scope, and checks a 5 V supply with the multimeter:
 
 ```yaml
 name: fg-scope-smoke
@@ -118,34 +123,33 @@ steps:
   - dmm.read:      {samples: 5, expect: "5 ± 5%"}
 ```
 
-Run it with a single command, and benchctl verifies the wiring electrically before step 1, runs the steps, checks every `expect` against the real reading, and switches the outputs off on the way out:
+One command runs it:
 
 ```sh
 benchctl apply plan.yaml
 ```
 
-If the RMS comes back outside `353.6m ± 3%`, the assertion fails, the process exits `4`, and I know before I have even looked at the scope. A measurement that returns `****` on the instrument becomes `null`, not a silently wrong number.
+benchctl checks the wiring first, then runs the steps and compares every reading with its `expect`. If the RMS value is more than 3% away from 353.6 mV, the command exits with `4`. If the scope can't measure something, it shows `****`, and benchctl reports `null` instead of a wrong number.
 
-### A global safe
+## It reads back every setting
 
-One command, one job: switch every output off, on every instrument that has outputs. It ignores the configured limits on purpose, so it can always kill the outputs even if the inventory is misconfigured:
+Two quirks changed how benchctl works:
+
+- **Out-of-range settings are changed without an error.** Ask the scope for 999 V per division and it uses 10 V. Ask the generator for 1 THz and it gives 30 MHz. benchctl reads every number back after setting it and compares.
+- **The scope leaks raw network connections.** Each plain TCP connection it accepts is never fully closed. After enough of them it stops answering until it's power-cycled. benchctl uses VXI-11, the standard network protocol for instruments, and uses raw TCP only if you ask with `--transport raw`.
+
+## Limits, and one command to turn everything off
+
+A generator set to the wrong voltage can cook a circuit. The inventory file holds limits for amplitude, absolute voltage and frequency, checked before anything is sent. A limit it can't read is an error, never "no limit".
+
+`raw` and `script` send SCPI exactly as written and skip the limits. They are for the times I need a command benchctl doesn't know.
+
+When something looks wrong, there's this:
 
 ```sh
 benchctl safe
 ```
 
-It is the first thing I reach for when something looks wrong, and it is wired in as the exit behavior of every plan via `safe_on_exit`. On a live bench, "everything off, now" should never be more than one word.
+It turns off every output on every instrument, and it ignores the limits so a bad config can't stop it. Plans with `safe_on_exit` do the same when they end. On a live bench, "everything off, now" should never be more than one word.
 
-## Guardrails
-
-A function generator driving the wrong amplitude into a circuit can cook it, so the inventory also holds limits:
-
-- `fg.max_amp_vpp`
-- `fg.max_abs_v`
-- `fg.max_freq_hz`
-
-They are checked before anything is sent by `fg set`, `fg output on`, and the `fg.set` and `fg.output` steps in a plan. An invalid limit value fails closed with a config error rather than being read as "no limit."
-
-The escape hatches, `raw` and `script`, send SCPI exactly as written and bypass the limits by design. They are the sharp tools, for deliberate use.
-
-The first real use of benchctl is [putting the PTT gate on the bench]({{< relref "ptt-circuit-validation" >}}) and seeing whether it survives.
+benchctl's first real job was testing [the transmit circuit](/blog/ptt-circuit-validation/), which failed.

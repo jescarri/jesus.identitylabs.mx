@@ -1,90 +1,132 @@
 ---
-title: "Chasing the Compute Board's Deep-Sleep Floor: Hi-Z, Pad Latching, and a Sneaky 10 µA"
-seoTitle: "ESP32 Deep Sleep: Chasing the Compute Board's Power Floor"
+title: "ESP32 deep sleep: GPIO configuration and measurements"
 date: 2026-07-07T23:45:00-07:00
 draft: false
 tags: ["esp32", "low-power", "deep-sleep", "firmware", "hardware", "gpio", "rtc", "power-profiler", "hal", "iot"]
 categories: ["Projects"]
-summary: "The compute board slept at 86 µA when it should have been near the module floor. Three firmware ideas closed the gap: Hi-Z, pad latching, and RTC isolation."
+summary: "My ESP32 board took 86.76 µA in deep sleep. A status LED was wasting 38 µA of it. Three firmware fixes brought it down to 20.74 µA with no board changes."
+keyDesign: "The firmware makes a plan before it sleeps"
 ---
 
-The compute board spends almost all of its life asleep. A wake is a couple of seconds of WiFi at a few hundred milliamps; then it should vanish. So battery life is set almost entirely by the flat line *between* wakes. That flat line is the number worth chasing.
+My [compute board](/blog/compute-board/) ([design files](https://github.com/jescarri/compute-board)) spends almost all of its life asleep. It wakes for a few seconds, uses Wi-Fi, and goes back to sleep. How long the battery lasts depends almost entirely on the current it takes while asleep.
 
-Here is one full wake cycle on the Nordic Power Profiler Kit II, from boot through the WiFi join and one HTTPS GET, back to sleep:
+It was taking 86.76 microamperes. The largest part of the waste was a status LED that kept glowing, very dimly, while the board slept. After three fixes in the firmware, the board takes 20.74 microamperes.
 
-{{< figure src="ppk-no-led-fix.png" alt="Full power profile of one wake cycle, peaks around 350 mA" href="ppk-no-led-fix.png" target="_blank" nozoom=true caption="One wake cycle. The ~354 mA spikes are the radio and are unavoidable. The tail on the right is deep sleep. At this scale it looks like zero. It isn't." >}}
+This is one full wake cycle on a Nordic Power Profiler Kit II, which records current over time. The board boots, joins Wi-Fi, makes one HTTPS request and goes back to sleep:
 
-Zoom into that tail and change the axis from milliamps to microamps:
+{{< figure src="ppk-no-led-fix.png" alt="Power profiler trace of one wake cycle lasting about three seconds, with peaks of 354 mA, followed by a flat line in deep sleep" href="ppk-no-led-fix.png" target="_blank" nozoom=true caption="One wake cycle. The 354 mA peaks are the radio, and are unavoidable. The flat line on the right is deep sleep. At this scale it looks like zero." >}}
 
-{{< figure src="ppk-no-led-fix-deep-sleep.png" alt="Deep-sleep current oscillating around 86 µA" href="ppk-no-led-fix-deep-sleep.png" target="_blank" nozoom=true caption="Deep sleep before any fixes: 86.76 µA average." >}}
+Zoom into that flat line, and it isn't zero:
 
-**86.76 µA.** The ESP32-WROOM-32E-N8 on this board should idle near 5-10 µA in deep sleep. So this is 8-17x too high, and unlike the WiFi burst it burns 24/7. This post is how it got to 20.74 µA, entirely in firmware. The two LDOs and the supervisor on this board are good parts doing their job; I never touched them. The fixes come down to three ideas every low-power ESP32 design has to get right: **Hi-Z**, **pad latching**, and **RTC isolation**.
+{{< figure src="ppk-no-led-fix-deep-sleep.png" alt="Power profiler trace of deep sleep before the fixes, averaging 86.76 µA" href="ppk-no-led-fix-deep-sleep.png" target="_blank" nozoom=true caption="Deep sleep before the fixes: 86.76 µA on average." >}}
 
-If you want the board itself, it's [the compute board](/blog/compute-board/) and [its little HAL](/blog/compute-board-hal/) from earlier posts. The short version: an ESP32-WROOM-32E, a two-rail power design where a secondary rail (`VCC_AUX`) powers every peripheral and collapses in sleep, one GPIO to enable that rail, one for a config button, one for a status LED.
+The ESP32-WROOM-32E module on this board should take 5 to 10 µA in deep sleep, so something was wasting current all day. These are the fixes, in order:
 
-## 1. Hi-Z: what "off" actually means for a GPIO
-
-A GPIO is not a switch. It's a pad with an output driver and two internal pull resistors, and current flows out of it in exactly two situations: you're driving it into a load, or a pull resistor is enabled and the net has a DC path to the other rail. "High impedance," or Hi-Z, is the state where the pad is an input with **both pulls disabled**: no driver, no pull, nowhere for current to go.
-
-The status LED made this visible, literally. GPIO15 drives it, active-high, straight from the pad: `GPIO15 -> LED -> resistor -> GND`. Note what it is *not* connected to: `VCC_AUX`, the switched rail. Its only supply is the GPIO itself, which is the tell. The LED kept glowing in deep sleep even though the rail had collapsed, so the current had to be coming out of the pin.
-
-The HAL's first cut lumped GPIO15 in with the other strapping pins it "left alone" before sleep by calling `gpio_reset_pin()` on them. Read the ESP-IDF contract for that call carefully: *select GPIO function, enable pull-up, disable input and output.* It **enables the pull-up**. So GPIO15's internal ~45 kΩ pull-up to 3.3 V now had a clean path through the LED to ground: tens of microamps, all sleep long. A dim LED is a current meter you can see across the room.
-
-You can't fix this one *with* Hi-Z. The LED is active-high; float its anode and the level is undefined. You fix it by **driving GPIO15 low**. GPIO15 is also the MTDO strapping pin, but low there only silences the ROM boot log on the next reset. It has nothing to do with flash voltage or boot mode, so it's safe to hold low.
-
-That single change, driving the LED pin instead of resetting it, took the floor from **86.76 µA to 48.67 µA**. About 38 µA was a status LED nobody could see was on.
-
-Every pin that *isn't* driving something gets the other treatment: input, both pulls off, high-impedance. No driver, no pull, no path.
-
-## 2. Pad latching: deep sleep forgets your pins
-
-Setting a pad correctly is only half of it, because deep sleep tears down the digital IO domain that *holds* that setting. Drive a pin low, call `esp_deep_sleep_start()`, and the pad can release as its domain powers off. The careful configuration you did evaporates at the exact moment it has to hold.
-
-The fix is the pad **hold**. `gpio_hold_en()` freezes a pad in its current state; `gpio_deep_sleep_hold_en()` keeps those freezes latched through sleep. On the next boot you thaw them with `gpio_deep_sleep_hold_dis()` / `gpio_hold_dis()`.
-
-The rail-enable pin is why this is non-negotiable. `VCC_AUX` (the SD card, the I2C sensors, the whole peripheral rail) is switched by an LDO whose enable is GPIO13. To sleep clean you drive GPIO13 low. But if you don't latch it, the pad releases in sleep, the enable line drifts back high, and the entire secondary rail powers back up under you. That is not hypothetical: it's the exact bug I chased on my [lora node](/blog/fixing_deep_sleep/). Reset the GPIO before sleep, forget the hold, and the rail sits at 3 V all night. So the HAL drives GPIO13 low, `gpio_hold_en`s it, then enables the deep-sleep hold. The config pin and the LED get the same drive-and-hold.
-
-The pattern for any pin that must keep a level through sleep: **set it, hold it, enable deep-sleep hold, release it on wake.**
-
-## 3. RTC pads: the sneaky 10 µA
-
-With the LED fixed and every unused header pin set to Hi-Z, the floor dropped from 48.67 µA to **31.08 µA**, mostly a handful of header GPIOs (4, 14, 32, 33) that had simply been left floating. Better, still not right.
-
-The last piece is that not all pads are equal. Most ESP32 GPIOs are digital-only: in deep sleep their domain powers down and they genuinely go quiet. But a subset, the **RTC-capable pads**, are also wired to the always-on RTC domain, and they **retain their pull configuration in deep sleep**. Tell an RTC pad "input, pull-up," and it will hold that pull-up alive for the entire sleep. That is why plain Hi-Z wasn't enough for pins 4/14/32/33: they're RTC pads, so even after I disabled their pulls, a residual internal pull hung on and kept leaking.
-
-The right tool is `rtc_gpio_isolate()`. For one RTC pad it disables input, output, pull-up and pull-down, then latches the pad: a true high-impedance island, with nothing left inside the chip to conduct. Espressif recommends exactly this call for GPIO12 on WROVER modules, for exactly this reason.
-
-There's one sharp catch. That RTC hold **survives the wake reset**, which is the whole point during sleep. But it means that if you isolate a pad and forget to release it on the next boot, the pad stays latched and every `pinMode()` / `Wire.begin()` / `SPI.begin()` on it silently does nothing. The peripheral is simply dead after the first sleep. So the HAL walks the RTC set and calls `rtc_gpio_hold_dis()` in `begin()` on every boot, before anything else touches those pins.
-
-Isolating the RTC pads took the floor from 31.08 µA to **20.74 µA**. That last ~10 µA was internal pull-ups, held alive on floating pads, invisible to everything but the meter.
-
-{{< figure src="ppk-deep-sleep-fixed.png" alt="Deep-sleep current flat at 20.74 µA" href="ppk-deep-sleep-fixed.png" target="_blank" nozoom=true caption="After the LED fix, Hi-Z on every unused pin, and RTC isolation: 20.74 µA, flat." >}}
-
-## How the HAL keeps this straight
-
-Applying three different rules across ~40 pins, correctly, on every single sleep, is exactly how you ship a bug like the glowing LED. So the HAL splits the *decision* from the *action*.
-
-A pure, hardware-free core builds a **sleep plan**: a list of pins and what to do with each, either Hi-Z-and-hold or reset. It's plain data with no ESP-IDF calls in sight, so it runs on a laptop under unit tests. A thin ESP32 driver then replays that plan against the real `gpio_*` / `rtc_gpio_*` functions. Whether a given Hi-Z pin gets `rtc_gpio_isolate()` or the plain digital Hi-Z path comes down to one predicate, `isRtcGpio()`, which is itself tested on the host.
-
-What actually happens to each pin at sleep:
-
-| Pins | At deep sleep |
+| Fix | Deep sleep current |
 |---|---|
-| Bus pins (I2C / SPI on `VCC_AUX`) | input + pulls off + `gpio_hold_en` |
-| App-registered pins | same Hi-Z + hold |
-| Any Hi-Z pin that is RTC-capable | `rtc_gpio_isolate()` instead, released on wake |
-| Rail (13), config/MTDI (12), LED (15) | driven **LOW** + held |
-| GPIO0 and input-only 34-39 | `gpio_reset_pin()` |
+| Starting point | 86.76 µA |
+| Drive the LED pin low | 48.67 µA |
+| Disconnect the unused pins | 31.08 µA |
+| Isolate the RTC pins | 20.74 µA |
 
-Two carve-outs are worth calling out, because they're where the "just isolate everything" instinct bites:
+## The firmware makes a plan before it sleeps
 
-**GPIO0.** On this board it has no external pull-up; it leans on the ESP32's *internal* pull-up to strap boot-from-flash at every reset, including the deep-sleep wake. Isolate it and it floats, straight into download mode. So the plan refuses to Hi-Z or isolate GPIO0 even if the application asks for it. It stays reset, pull-up intact.
+The ESP32 has about 40 pins, and each one needs the right treatment on every sleep. Doing that by hand leads to bugs like the glowing LED. So [the board's HAL](/blog/compute-board-hal/), the library that hides the hardware details from the application, splits the work in two:
 
-**Input-only pins (34-39)** have no output driver and no internal pull resistors. There is nothing to isolate and nothing to leak, so a plain reset is the correct and honest thing to do.
+- **The decision:** plain code with no hardware calls builds a sleep plan, a list of pins and what to do with each.
+- **The action:** a thin driver follows the plan and calls the ESP32 functions.
+
+The plan is only data, so the rules can be tested on a laptop with no board attached:
+
+```cpp
+enum class PinAction : std::uint8_t {
+    HiZHold,        // set input + float + disable pulls + latch through sleep
+    Reset           // gpio_reset_pin (used for strapping / always-on pins)
+};
+
+struct PinOp {
+    int gpio;
+    PinAction action;
+};
+```
+
+The next sections explain where the rules came from.
+
+## The status LED stayed on during sleep
+
+A GPIO is one of the ESP32's general-purpose pins. Current flows out of it in two situations: when the pin is driving something, or when its internal pull-up is on. A pull-up is a weak resistor between the pin and the 3.3 V supply.
+
+The status LED is powered directly by a pin, GPIO15:
+
+{{< figure src="led-schematic.png" alt="Schematic of the status LED: the LED1 signal goes through the LED and a 1 kilohm resistor to ground" caption="The LED1 signal is GPIO15. Current flows from the pin, through the LED and a 1 kΩ resistor, to ground." href="led-schematic.png" target="_blank" nozoom=true >}}
+
+The board turns off the power to its peripherals before sleeping, but this LED doesn't use that supply. It kept glowing in deep sleep, so the current had to be coming from the pin.
+
+The first version of the HAL called `gpio_reset_pin()` on GPIO15 before sleep. That sounds like turning the pin off. The ESP-IDF documentation says what it does: "select GPIO function, enable pull-up, disable input and output". The pull-up, about 45 kΩ, was feeding the LED for as long as the board slept.
+
+The fix was to drive GPIO15 low, so there is no voltage across the LED. That took the board from 86.76 µA to 48.67 µA. About 38 µA had been going to an LED that was supposed to be off.
+
+GPIO15 is also a strapping pin, one that the ESP32 reads at reset to configure itself. Holding it low is safe: it only silences the boot messages on the next reset.
+
+## Unused pins go to high impedance
+
+Pins that aren't driving anything need a different treatment. High impedance, or Hi-Z, means that the pin is an input with both of its internal pull resistors off. Nothing inside the chip drives it, so there's no path for the current.
+
+Several header pins had been left floating, with no defined state. Setting every unused pin to Hi-Z took the board from 48.67 µA to 31.08 µA. Most of that came from four of them: GPIO4, 14, 32 and 33.
+
+## Pins lose their settings in deep sleep
+
+Setting a pin correctly isn't enough. Deep sleep powers down the part of the chip that holds the setting, so the pin can let go at the moment it matters.
+
+The ESP32 has a hold function for this. The sequence for any pin that must keep its level is:
+
+1. Set the level.
+2. Freeze the pin with `gpio_hold_en()`.
+3. Keep it frozen during sleep with `gpio_deep_sleep_hold_en()`.
+4. On the next boot, release it with `gpio_deep_sleep_hold_dis()` and `gpio_hold_dis()`.
+
+The most important one is GPIO13. It controls the [voltage regulator for `VCC_AUX`](/blog/compute-board/power-schematic.png), the supply for the SD card, the sensors and every other peripheral. Low means off. If the pin lets go, it drifts back high and all of them power up while the board sleeps.
+
+I know because it happened on my [LoRa node](/blog/fixing_deep_sleep/). I reset the pin before sleep, forgot the hold, and the supply stayed at 3 V all night. So the HAL drives GPIO13 low and holds it. The LED and the config button's pin get the same treatment.
+
+## RTC pins kept leaking: the last 10 µA
+
+The board was at 31.08 µA, still too high, and the pins were already in Hi-Z.
+
+Most pins stop taking current in deep sleep, because their part of the chip loses power. Others are RTC pads: they are also wired to the RTC domain, the small part of the chip that stays on to run the wake-up timer. Those pins keep their pull resistors active during sleep.
+
+GPIO4, 14, 32 and 33 are RTC pads. Even after I disabled their pulls, some internal pull stayed on and kept leaking.
+
+The right tool is `rtc_gpio_isolate()`. For one RTC pad, it disables the input, the output and both pulls, and then holds that state. Espressif, who makes the ESP32, recommends the same call for GPIO12 on its WROVER modules.
+
+Isolating the RTC pads took the board from 31.08 µA to 20.74 µA:
+
+{{< figure src="ppk-deep-sleep-fixed.png" alt="Power profiler trace of deep sleep after the fixes, averaging 20.74 µA" href="ppk-deep-sleep-fixed.png" target="_blank" nozoom=true caption="Deep sleep after the three fixes: 20.74 µA on average." >}}
+
+There's one trap. The hold survives the reset when the board wakes up. If you forget to release it, every later `pinMode()`, `Wire.begin()` or `SPI.begin()` on that pin silently does nothing. The peripheral works on the first boot and is dead after the first sleep.
+
+So the HAL calls `rtc_gpio_hold_dis()` on every RTC pad in `begin()`, before anything else touches them.
+
+## What happens to each pin
+
+The three fixes became rules in the sleep plan. This is what happens to each pin:
+
+| Pins | In deep sleep |
+|---|---|
+| I²C and SPI pins, on `VCC_AUX` | Hi-Z and held |
+| Pins the application registers | Hi-Z and held |
+| Any Hi-Z pin that is an RTC pad | `rtc_gpio_isolate()` instead, released on wake |
+| GPIO13 (supply), GPIO12 (config button), GPIO15 (LED) | Driven low and held |
+| GPIO0, GPIO2, and the input-only pins 34 to 39 | `gpio_reset_pin()` |
+
+The last row has two exceptions to "isolate everything":
+
+- **GPIO0** decides at every reset whether the ESP32 runs its program or waits for a new one. On this board, only the internal pull-up keeps it on the right side. If GPIO0 floated, the board could wake up in download mode, so the HAL never isolates it, even if the application asks.
+- **GPIO34 to 39** have no output driver and no pull resistors. There's nothing to isolate and nothing to leak.
 
 ## Using it
 
-From the application side this is small. Bring the board up, tell it which pins you drive, do your work, sleep:
+The application registers the pins it uses, does its work and sleeps:
 
 ```cpp
 #include <ComputeBoardHal.h>
@@ -107,15 +149,15 @@ void setup() {
 void loop() {}
 ```
 
-`begin()` and `deepSleepSeconds()` are the whole contract; `registerPins()` is how you extend the Hi-Z set beyond the on-board buses. The deep-sleep example wires this to a real duty cycle (join WiFi, one HTTPS GET, sleep) and takes its WiFi credentials at compile time so they never land in the binary by accident:
+The repo has a complete example that joins Wi-Fi, makes one HTTPS request and sleeps. It takes the Wi-Fi credentials when you compile, so they never end up in the source code:
 
 ```bash
 make upload-deep-sleep-example WIFI_SSID=MyNet WIFI_PASS=secret PORT=/dev/ttyUSB0
 ```
 
-### When you *don't* want a pin floated
+### When a pin must not float
 
-`registerPins()` is opt-in, and that matters. A pin you never register is never forced to Hi-Z by the HAL. Outside the fixed on-board buses ({21, 22, 5, 18, 19, 23}) and the strapping set, the HAL leaves your pins alone. So if a pin has to *hold a level* through sleep, say it gates an external load that must stay off or holds a chip in reset, you leave it unregistered and drive-and-latch it yourself, exactly like the HAL does for the rail:
+Some pins have to keep a level during sleep, for example to keep an external load off or to hold a chip in reset. Don't register those. Apart from the pins in the table, the HAL only touches what you register, so you can drive and hold the pin yourself:
 
 ```cpp
 // GPIO25 must stay LOW through sleep, not float. Don't register it; drive + latch it.
@@ -125,17 +167,19 @@ gpio_hold_en(GPIO_NUM_25);      // deepSleep()'s deep-sleep hold keeps it latche
 board.deepSleepSeconds(600);   // begin() releases the hold on the next boot
 ```
 
-Two things the HAL will not let you do, on purpose: register **GPIO0** (it must keep its pull-up for the boot strap, so the plan drops it), and hold a level on an **input-only pin** (34-39 have no output driver). Everything else is yours to place.
+This doesn't work on GPIO34 to 39, because they have no output driver.
 
-## Where the floor is, and why the LDOs stay
+## Where the remaining 21 µA goes
 
-20.74 µA is the module's own deep-sleep current (~5 µA) plus the quiescent draw of the always-on parts: the LDO that feeds the ESP32 and the voltage supervisor watching the rail. That is not leakage. That's the datasheet. The XC6220 and the TPS3839 are doing exactly their jobs, and the XC6220's headroom is what survives the ~350 mA WiFi bursts without browning out. Trading that away to shave a few microamps of quiescent would be optimizing the wrong thing. Firmware's job was to stop *wasting* current, and it did: 86.76 µA down to 20.74 µA, a 4x cut, with zero board changes.
+About 5 µA is the ESP32 module itself. The rest is the two parts that never turn off: the [XC6220 regulator](/blog/compute-board/power-schematic.png) that feeds the ESP32, and the TPS3839 supervisor that watches the supply voltage.
 
-The rules generalize to any ESP32 low-power design:
+A smaller regulator could save a few microamperes. But the XC6220 also has to deliver the 350 mA Wi-Fi peaks without letting the voltage drop, so I'm keeping it.
 
-- Put **every** pin in a defined state before sleep. Unused pins go Hi-Z with pulls off; a pin that needs a level gets driven.
-- **Latch** anything that must survive sleep, and release it on wake.
-- RTC-capable pads get **isolated**, not merely floated, and un-isolated on the next boot, or your peripherals die after the first cycle.
-- Know your **strapping pins**. Hold one wrong and you get a boot loop; leave one floating and you get a leak.
+The same rules apply to any low-power ESP32 design:
 
-The HAL, the unit tests, and a longer pin-by-pin writeup (including the full when-to and when-not-to for `rtc_gpio_isolate()`) are in the [compute-board-hal repo](https://github.com/jescarri/compute-board-hal).
+- Give every pin a defined state before sleep: Hi-Z if it's unused, driven if it needs a level.
+- Hold anything that must survive sleep, and release it on wake.
+- Isolate the RTC pads, and release them on the next boot.
+- Know your strapping pins. A wrong level on one can stop the board from booting.
+
+The HAL, its tests and a [longer guide to `rtc_gpio_isolate()`](https://github.com/jescarri/compute-board-hal/blob/main/docs/DEEP_SLEEP.md) are in the [compute-board-hal repo](https://github.com/jescarri/compute-board-hal).
